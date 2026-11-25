@@ -148,6 +148,18 @@ float B_NMDA(float V, float Mg = 1.0) {
 
 void LIFCReceptorData::Update_Conductance(float t, float Vm) {
     auto& syn_times = SrcNeuronPtr->TAct_ms;
+    // Optional short-term depression: only when switched on for this receptor type.
+    const Simulation& sim = static_cast<LIFCNeuron*>(DstNeuronPtr)->Sim;
+    if (sim.STD && ((sim.STD_ReceptorMask >> static_cast<int>(Type())) & 1)) {
+        const auto& release = static_cast<LIFCNeuron*>(SrcNeuronPtr)->STD_Release;
+        float gn = Connections::g_norm_released(t, syn_times, release, tau_rise_ms, tau_decay_ms, norm, onset_delay_ms);
+        if (voltage_gated()) {
+            g_k = std::min(g_peak_sum_nS, B_NMDA(Vm) * weight * g_peak_sum_nS * gn);
+        } else {
+            g_k = std::min(g_peak_sum_nS, weight * g_peak_sum_nS * gn);
+        }
+        return;
+    }
     if (voltage_gated()) {
         g_k = std::min(g_peak_sum_nS, B_NMDA(Vm) * weight * g_peak_sum_nS * 
                      Connections::g_norm(t, syn_times, tau_rise_ms, tau_decay_ms, norm, onset_delay_ms));

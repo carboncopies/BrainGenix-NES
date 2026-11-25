@@ -3,6 +3,7 @@
 #include <Simulator/Structs/Receptor.h>
 
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 
 namespace BG {
@@ -177,7 +178,21 @@ void LIFCNeuron::spike(float tfire) {
     updates_since_spike = 0;
     t_last_spike = tfire;
     TAct_ms.push_back(t_last_spike);
-    
+
+    // Optional short-term depression (Sim.STD): record the release factor of this
+    // spike, then deplete. Recovery towards 1 is applied lazily since the last spike.
+    if (Sim.STD) {
+        if (STD_t_last_ms >= 0.0f) {
+            STD_x = 1.0f - (1.0f - STD_x) * std::exp(-(tfire - STD_t_last_ms) / Sim.STD_TauRec_ms);
+        }
+        if (STD_Release.size() + 1 < TAct_ms.size()) {
+            STD_Release.resize(TAct_ms.size() - 1, 1.0f); // spikes from before STD was switched on
+        }
+        STD_Release.push_back(STD_x);
+        STD_x *= (1.0f - Sim.STD_U);
+        STD_t_last_ms = tfire;
+    }
+
     // Membrane potential reset
     if (build_data.UpdateMethod == CoreStructs::CLASSICAL) {
         Vm_mV = VReset_mV;

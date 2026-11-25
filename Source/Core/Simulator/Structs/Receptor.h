@@ -78,6 +78,12 @@ extern float compute_normalization(float tau_rise, float tau_decay);
 extern float g_norm(float t, const std::vector<float>& spike_times, float tau_rise, float tau_decay,
     float norm, float onset_delay, float spike_dt_delta = 1000, float history_delta = 0.001);
 
+// Same as g_norm, but each spike's kernel is multiplied by its release factor
+// (short-term depression). release[k] belongs to spike_times[k]; a missing entry counts as 1.
+// The history cut-off uses the unweighted kernel, exactly as in g_norm.
+extern float g_norm_released(float t, const std::vector<float>& spike_times, const std::vector<float>& release,
+    float tau_rise, float tau_decay, float norm, float onset_delay, float spike_dt_delta = 1000, float history_delta = 0.001);
+
 enum LIFCSTDPMethodEnum: int {
     STDPNONE = 0,
     STDPHEBBIAN = 1,

@@ -118,6 +118,17 @@ public:
     bool use_abstracted_LIF_receptors = true; // Abstracted functional receptors with LIFCNeuron
     bool triangulate_precise_spiketimes = false; // Use this with larger Dt_ms for better spike time precision
 
+    // Optional short-term synaptic depression (Tsodyks-Markram style, LIFC only), OFF by default.
+    // One resource x in [0,1] per PRESYNAPTIC neuron (shared by all its outgoing connections).
+    // Spike k delivers weight * x_k; then x <- x * (1 - STD_U); between spikes x recovers
+    // towards 1 with time constant STD_TauRec_ms. Applied to the receptor types whose bit
+    // (1 << NeurotransmitterType) is set in STD_ReceptorMask (default 1 = AMPA only).
+    // Set with the RPC route Simulation/SetSTD. When STD is false the old code path runs unchanged.
+    bool STD = false;
+    float STD_U = 0.4;
+    float STD_TauRec_ms = 300.0;
+    int STD_ReceptorMask = 1;
+
     bool ShowFunctionalParameters = false; // Mostly for testing, turn on if needed
 
     std::atomic<bool> IsProcessing = false;  /**Indicator if the simulation is currently being modified or not*/

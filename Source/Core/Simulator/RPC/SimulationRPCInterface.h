@@ -145,6 +145,7 @@ public:
     std::string LIFCAbstractedFunctional(std::string _JSONRequest);
     std::string LIFCPreciseSpikeTimes(std::string _JSONRequest);
     std::string SetSTDP(std::string _JSONRequest);
+    std::string SetSTD(std::string _JSONRequest);
 
     std::string SimulationRunFor(std::string _JSONRequest);
     std::string SimulationRecordAll(std::string _JSONRequest);

@@ -66,6 +66,7 @@ SimulationRPCInterface::SimulationRPCInterface(BG::Common::Logger::LoggingSystem
     _RPCManager->AddRoute("Simulation/LIFCAbstractedFunctional",  std::bind(&SimulationRPCInterface::LIFCAbstractedFunctional, this, std::placeholders::_1));
     _RPCManager->AddRoute("Simulation/LIFCPreciseSpikeTimes",     std::bind(&SimulationRPCInterface::LIFCPreciseSpikeTimes, this, std::placeholders::_1));
     _RPCManager->AddRoute("Simulation/SetSTDP",                   std::bind(&SimulationRPCInterface::SetSTDP, this, std::placeholders::_1));
+    _RPCManager->AddRoute("Simulation/SetSTD",                    std::bind(&SimulationRPCInterface::SetSTD, this, std::placeholders::_1));
 
     _RPCManager->AddRoute("Simulation/RunFor",                    std::bind(&SimulationRPCInterface::SimulationRunFor, this, std::placeholders::_1));
     _RPCManager->AddRoute("Simulation/RecordAll",                 std::bind(&SimulationRPCInterface::SimulationRecordAll, this, std::placeholders::_1));
@@ -659,6 +660,64 @@ std::string SimulationRPCInterface::SetPrePostStrength(std::string _JSONRequest)
 
     // Return Result ID
     return Handle.ErrResponse(); // ok
+}
+
+// Optional short-term synaptic depression (LIFC). Request:
+//   {"SimulationID": id, "DoSTD": true|false, "U": 0.4, "TauRec_ms": 300.0, "Receptors": ["AMPA", "NMDA"]}
+// U, TauRec_ms and Receptors are optional (keep the current values; defaults 0.4, 300, ["AMPA"]).
+// Requires 0 <= U <= 1 and TauRec_ms > 0; invalid values change nothing (InvalidParametersPassed).
+// Set before RunFor. The response echoes the settings now in effect.
+std::string SimulationRPCInterface::SetSTD(std::string _JSONRequest) {
+    API::HandlerData Handle(_JSONRequest, Logger_, "Simulation/SetSTD", &Simulations_);
+    if (Handle.HasError()) {
+        return Handle.ErrResponse();
+    }
+
+    bool DoSTD;
+    Handle.GetParBool("DoSTD", DoSTD);
+    float U = Handle.Sim()->STD_U;
+    float TauRec_ms = Handle.Sim()->STD_TauRec_ms;
+    Handle.GetParFloat("U", U, true);
+    Handle.GetParFloat("TauRec_ms", TauRec_ms, true);
+    if (Handle.HasError()) {
+        return Handle.ErrResponse();
+    }
+
+    int Mask = Handle.Sim()->STD_ReceptorMask;
+    auto it = Handle.ReqJSON().find("Receptors");
+    if (it != Handle.ReqJSON().end()) {
+        if (!it->is_array()) {
+            return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
+        }
+        Mask = 0;
+        for (const auto& e : *it) {
+            int NT;
+            if ((!ParseNTName(e, NT)) || (NT < 0)) {
+                Logger_->Log("Error: Invalid entry in Receptors of Simulation/SetSTD (expected \"AMPA\", \"GABA\" or \"NMDA\")", 7);
+                return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
+            }
+            Mask |= (1 << NT);
+        }
+    }
+    if (!((U >= 0.0f) && (U <= 1.0f) && (TauRec_ms > 0.0f))) { // also rejects NaN
+        Logger_->Log("Error: Simulation/SetSTD needs 0 <= U <= 1 and TauRec_ms > 0", 7);
+        return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
+    }
+
+    Handle.Sim()->STD = DoSTD;
+    Handle.Sim()->STD_U = U;
+    Handle.Sim()->STD_TauRec_ms = TauRec_ms;
+    Handle.Sim()->STD_ReceptorMask = Mask;
+    Logger_->Log("Simulation/SetSTD: STD " + std::string(DoSTD ? "on" : "off") + ", U " + std::to_string(U)
+                 + ", TauRec_ms " + std::to_string(TauRec_ms) + ", receptor mask " + std::to_string(Mask), 4);
+
+    nlohmann::json ResponseJSON;
+    ResponseJSON["StatusCode"] = 0;
+    ResponseJSON["DoSTD"] = DoSTD;
+    ResponseJSON["U"] = U;
+    ResponseJSON["TauRec_ms"] = TauRec_ms;
+    ResponseJSON["ReceptorMask"] = Mask;
+    return Handle.ResponseAndStoreRequest(ResponseJSON);
 }
 
 std::string SimulationRPCInterface::SetAllStrength(std::string _JSONRequest) {

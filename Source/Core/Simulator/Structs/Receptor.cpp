@@ -36,6 +36,26 @@ float g_norm(float t, const std::vector<float>& spike_times, float tau_rise, flo
     return gnorm / norm;
 }
 
+float g_norm_released(float t, const std::vector<float>& spike_times, const std::vector<float>& release,
+                      float tau_rise, float tau_decay, float norm, float onset_delay, float spike_dt_delta, float history_delta) {
+    t -= onset_delay;
+    history_delta *= norm;
+    float gnorm = 0;
+
+    // Iterate in reverse to process most recent spikes first
+    for (size_t k = spike_times.size(); k-- > 0; ) {
+        float spike_dt = t - spike_times[k];
+        if (spike_dt >= 0) {
+            float g_norm_contribution = exp(-spike_dt / tau_decay) - exp(-spike_dt / tau_rise);
+            if (spike_dt > spike_dt_delta && g_norm_contribution < history_delta) {
+                return gnorm / norm;
+            }
+            gnorm += g_norm_contribution * ((k < release.size()) ? release[k] : 1.0f);
+        }
+    }
+    return gnorm / norm;
+}
+
 std::string ReceptorBase::str() const {
     std::stringstream ss;
     ss << "ID: " << ID;

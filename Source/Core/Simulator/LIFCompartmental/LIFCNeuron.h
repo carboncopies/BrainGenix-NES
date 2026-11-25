@@ -124,6 +124,12 @@ public:
     float tDiff_ms = 0.0;
     float Vm_prev_mV = 0.0;
 
+    // Short-term depression state of this neuron as a PRESYNAPTIC cell (used only when Sim.STD).
+    // STD_Release[k] is the release factor x of spike TAct_ms[k] (1.0 for spikes before STD was on).
+    float STD_x = 1.0;
+    float STD_t_last_ms = -1.0;
+    std::vector<float> STD_Release{};
+
     std::vector<CoreStructs::LIFCReceptorData*> LIFCReceptorDataVec;
     std::vector<CoreStructs::LIFCReceptorData*> LIFCTransmitterDataVec;
 
