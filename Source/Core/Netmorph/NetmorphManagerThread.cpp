@@ -94,7 +94,18 @@ public:
     NetmorphParameters& _Params;
     CoreStructs::SCNeuronStruct& N;
     size_t num_errors = 0;
-    NeuriteBuild(bool _IsAxon, NetmorphParameters& Params, CoreStructs::SCNeuronStruct& _N): IsAxon(_IsAxon), _Params(Params), N(_N) {}
+    NeuriteBuild(bool _IsAxon, NetmorphParameters& Params, CoreStructs::SCNeuronStruct& _N): IsAxon(_IsAxon), _Params(Params), N(_N) {
+        // neuron::tree_op() traverses the dendrite trees if do_dendrites and
+        // the axon trees if do_axons, and both default to true. Without this
+        // restriction each of the two builds (dendrites_build, axons_build)
+        // visits every neurite of the neuron, so every cylinder was stored
+        // twice, once per compartment list, and the axon/dendrite label of
+        // a segment was lost (the second, "axon" pass also overwrote
+        // fs->cache.i, which the receptors then referenced).
+        // Same pattern as Neurites2Obj in Netmorph's add_neuron_neurites().
+        do_dendrites = !_IsAxon;
+        do_axons = _IsAxon;
+    }
     virtual void op(fibre_segment* fs) {
         //*** MAYBE FIX REPEATED NAMES
 
