@@ -83,6 +83,16 @@ public:
     std::string NetmorphGetStatus(std::string _JSONRequest);
     std::string NetmorphGetFile(std::string _JSONRequest);
 
+    /**
+     * @brief Routes that reach stored Netmorph output by its output ID (the
+     * UUID directory name under the caller's NetmorphOutput directory), so they
+     * work for finished runs, deleted simulations and after an NES restart.
+     * They need no SimulationID and only read files.
+     */
+    std::string NetmorphListOutputs(std::string _JSONRequest);
+    std::string NetmorphListOutputFiles(std::string _JSONRequest);
+    std::string NetmorphGetOutputFile(std::string _JSONRequest);
+
 
 };
 

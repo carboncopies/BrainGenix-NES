@@ -922,6 +922,65 @@ We use JSON requests, so the route and example requests are listed below:
 ```
 
 
+### Netmorph - ListOutputs
+Lists the caller's stored Netmorph output directories (under `NetmorphOutput/` in the caller's NES storage root). Needs no simulation, so it also works for finished runs, deleted simulations and after an NES restart.
+ - Name: `Netmorph/ListOutputs`
+ - Query:
+```json
+    [
+    ]
+```
+ - Response (sorted by `ModifiedUnix`, oldest first):
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE,
+        Outputs: list<{OutputID: str, ModifiedUnix: int, Bytes: int, NumFiles: int}>
+    ]
+```
+`OutputID` is the UUID directory name that `Netmorph/StartSimulation` returns as the last part of `NetmorphOutputDirectory`. `ModifiedUnix` is the newest file's modification time in seconds since 1970.
+
+### Netmorph - ListOutputFiles
+ - Name: `Netmorph/ListOutputFiles`
+ - Query:
+```json
+    [
+        OutputID: `str`
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE,
+        Files: list<{Name: str, Bytes: int, ModifiedUnix: int}>
+    ]
+```
+
+### Netmorph - GetOutputFile
+Returns part of a file from a stored Netmorph output directory. Fetch a large file in several calls by advancing `Offset` until `EOF` is true. Compressed files (`<name>.zst`) are returned as they are.
+ - Name: `Netmorph/GetOutputFile`
+ - Query:
+```json
+    [
+        OutputID: `str`,
+        FileName: `str`,
+        Offset: `int` (optional, default 0),
+        Length: `int` (optional, default 16 MiB, at most 64 MiB)
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE,
+        FileData: Base64EncodedString,
+        Offset: int,
+        Length: int,
+        FileBytes: int,
+        EOF: bool
+    ]
+```
+`OutputID` may contain only letters, digits and `-`. `FileName` may not contain `/`, `\` or `..`, nor start with `.`, and symlinks are refused. `Netmorph/GetFile` (by `SimulationID`) now applies the same file name rule.
+
+
 
 
 

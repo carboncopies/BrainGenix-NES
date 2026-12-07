@@ -4,6 +4,10 @@
 #include <mutex>
 #include <chrono>
 #include <filesystem>
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <sys/stat.h>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
 #include <Netmorph/NetmorphRPCInterface.h>
@@ -20,6 +24,58 @@ namespace NES {
 namespace Simulator {
 
 
+namespace {
+
+// Netmorph output IDs are the UUID directory names made by Netmorph/StartSimulation.
+bool ValidOutputID(const std::string& _ID) {
+    if (_ID.empty() || _ID.size() > 64) {
+        return false;
+    }
+    return std::all_of(_ID.begin(), _ID.end(), [](unsigned char c) { return std::isalnum(c) || c == '-'; });
+}
+
+// Netmorph writes its output files flat into the output directory, so a valid
+// file name has no path separators, no "..", and doesn't start with '.'.
+bool ValidOutputFileName(const std::string& _Name) {
+    if (_Name.empty() || _Name.size() > 255 || _Name[0] == '.') {
+        return false;
+    }
+    if (_Name.find("..") != std::string::npos) {
+        return false;
+    }
+    return std::none_of(_Name.begin(), _Name.end(), [](unsigned char c) { return c == '/' || c == '\\' || c < 32; });
+}
+
+std::string NetmorphOutputRoot(const std::string& _Username) {
+    return Util::Storage::Resolve(_Username, "NetmorphOutput");
+}
+
+int64_t ModifiedUnixSeconds(const std::string& _Path) {
+    struct stat Info;
+    if (stat(_Path.c_str(), &Info) != 0) {
+        return 0;
+    }
+    return int64_t(Info.st_mtime);
+}
+
+// Find an optional integer parameter of up to 64 bits (GetParInt is 32-bit).
+bool GetOptionalInt64(const nlohmann::json& _JSON, const std::string& _Name, int64_t& _Value) {
+    if (!_JSON.contains(_Name)) {
+        return true;
+    }
+    if (!_JSON[_Name].is_number_integer()) {
+        return false;
+    }
+    _Value = _JSON[_Name].get<int64_t>();
+    return true;
+}
+
+constexpr int64_t kDefaultChunkBytes = 16*1024*1024;
+constexpr int64_t kMaxChunkBytes = 64*1024*1024;
+
+} // namespace
+
+
 NetmorphRPCInterface::NetmorphRPCInterface(BG::Common::Logger::LoggingSystem* _Logger, ConcurrentUniquePtrRegistry<Simulation>* _Simulations, API::RPCManager* _RPCManager) {
     assert(_Logger != nullptr);
     assert(_RPCManager != nullptr);
@@ -32,6 +88,9 @@ NetmorphRPCInterface::NetmorphRPCInterface(BG::Common::Logger::LoggingSystem* _L
     _RPCManager->AddRoute("Netmorph/StartSimulation",  std::bind(&NetmorphRPCInterface::NetmorphStartSimulation, this, std::placeholders::_1));
     _RPCManager->AddRoute("Netmorph/GetStatus",        std::bind(&NetmorphRPCInterface::NetmorphGetStatus, this, std::placeholders::_1));
     _RPCManager->AddRoute("Netmorph/GetFile",          std::bind(&NetmorphRPCInterface::NetmorphGetFile, this, std::placeholders::_1));
+    _RPCManager->AddRoute("Netmorph/ListOutputs",      std::bind(&NetmorphRPCInterface::NetmorphListOutputs, this, std::placeholders::_1));
+    _RPCManager->AddRoute("Netmorph/ListOutputFiles",  std::bind(&NetmorphRPCInterface::NetmorphListOutputFiles, this, std::placeholders::_1));
+    _RPCManager->AddRoute("Netmorph/GetOutputFile",    std::bind(&NetmorphRPCInterface::NetmorphGetOutputFile, this, std::placeholders::_1));
 
 }
 
@@ -204,6 +263,10 @@ std::string NetmorphRPCInterface::NetmorphGetFile(std::string _JSONRequest) {
     if (Handle.HasError()) {
         return Handle.ErrResponse();
     }
+    if (!ValidOutputFileName(FileID)) {
+        Logger_->Log("Netmorph/GetFile: rejected file name '"+FileID+"'", 8);
+        return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+    }
 
     std::string NetmorphOutputDirectory(Handle.Sim()->NetmorphParams->Result.net->get_outputdirectory().chars());
     std::string FilePath(NetmorphOutputDirectory+FileID);
@@ -224,6 +287,190 @@ std::string NetmorphRPCInterface::NetmorphGetFile(std::string _JSONRequest) {
 
     return Handle.StringResponse("FileData", Base64Data); // ok, with data
 
+}
+
+/**
+ * Lists the caller's stored Netmorph output directories.
+ * Expects _JSONRequest:
+ * {}
+ * Responds:
+ * {
+ *   "StatusCode": <StatusCode>,
+ *   "Outputs": [ {"OutputID": <uuid>, "ModifiedUnix": <newest file mtime, s>, "Bytes": <total>, "NumFiles": <n>}, ... ]
+ * }
+ * Sorted by ModifiedUnix, oldest first.
+ */
+std::string NetmorphRPCInterface::NetmorphListOutputs(std::string _JSONRequest) {
+
+    API::HandlerData Handle(_JSONRequest, Logger_, "Netmorph/ListOutputs", Simulations_, true, true);
+    if (Handle.HasError()) {
+        return Handle.ErrResponse();
+    }
+
+    nlohmann::json Outputs = nlohmann::json::array();
+    std::error_code Err;
+    std::filesystem::path Root(NetmorphOutputRoot(Handle.RequestUsername()));
+    if (std::filesystem::is_directory(Root, Err)) {
+        for (const auto& Dir : std::filesystem::directory_iterator(Root, Err)) {
+            if (!Dir.is_directory(Err) || !ValidOutputID(Dir.path().filename().string())) {
+                continue;
+            }
+            int64_t Bytes = 0, NumFiles = 0, Newest = 0;
+            for (const auto& File : std::filesystem::directory_iterator(Dir.path(), Err)) {
+                if (!File.is_regular_file(Err)) {
+                    continue;
+                }
+                Bytes += int64_t(File.file_size(Err));
+                NumFiles++;
+                Newest = std::max(Newest, ModifiedUnixSeconds(File.path().string()));
+            }
+            nlohmann::json Entry;
+            Entry["OutputID"] = Dir.path().filename().string();
+            Entry["ModifiedUnix"] = Newest;
+            Entry["Bytes"] = Bytes;
+            Entry["NumFiles"] = NumFiles;
+            Outputs.push_back(Entry);
+        }
+    }
+    std::sort(Outputs.begin(), Outputs.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
+        return a["ModifiedUnix"].get<int64_t>() < b["ModifiedUnix"].get<int64_t>();
+    });
+
+    nlohmann::json ResponseJSON;
+    ResponseJSON["StatusCode"] = Handle.GetStatus();
+    ResponseJSON["Outputs"] = Outputs;
+    return Handle.ResponseAndStoreRequest(ResponseJSON);
+}
+
+/**
+ * Lists the files in one of the caller's stored Netmorph output directories.
+ * Expects _JSONRequest:
+ * {
+ *   "OutputID": <uuid>
+ * }
+ * Responds:
+ * {
+ *   "StatusCode": <StatusCode>,
+ *   "Files": [ {"Name": <file name>, "Bytes": <size>, "ModifiedUnix": <mtime, s>}, ... ]
+ * }
+ */
+std::string NetmorphRPCInterface::NetmorphListOutputFiles(std::string _JSONRequest) {
+
+    API::HandlerData Handle(_JSONRequest, Logger_, "Netmorph/ListOutputFiles", Simulations_, true, true);
+    if (Handle.HasError()) {
+        return Handle.ErrResponse();
+    }
+
+    std::string OutputID;
+    if (!Handle.GetParString("OutputID", OutputID)) {
+        return Handle.ErrResponse();
+    }
+    if (!ValidOutputID(OutputID)) {
+        Logger_->Log("Netmorph/ListOutputFiles: rejected output ID '"+OutputID+"'", 8);
+        return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+    }
+
+    std::error_code Err;
+    std::filesystem::path Dir = std::filesystem::path(NetmorphOutputRoot(Handle.RequestUsername())) / OutputID;
+    if (!std::filesystem::is_directory(Dir, Err)) {
+        Logger_->Log("Netmorph/ListOutputFiles: no output directory "+Dir.string(), 6);
+        return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+    }
+
+    nlohmann::json Files = nlohmann::json::array();
+    for (const auto& File : std::filesystem::directory_iterator(Dir, Err)) {
+        if (!File.is_regular_file(Err)) {
+            continue;
+        }
+        nlohmann::json Entry;
+        Entry["Name"] = File.path().filename().string();
+        Entry["Bytes"] = int64_t(File.file_size(Err));
+        Entry["ModifiedUnix"] = ModifiedUnixSeconds(File.path().string());
+        Files.push_back(Entry);
+    }
+    std::sort(Files.begin(), Files.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
+        return a["Name"].get<std::string>() < b["Name"].get<std::string>();
+    });
+
+    nlohmann::json ResponseJSON;
+    ResponseJSON["StatusCode"] = Handle.GetStatus();
+    ResponseJSON["Files"] = Files;
+    return Handle.ResponseAndStoreRequest(ResponseJSON);
+}
+
+/**
+ * Returns a chunk of a file in one of the caller's stored Netmorph output
+ * directories. Fetch large files in several calls by advancing Offset.
+ * Expects _JSONRequest:
+ * {
+ *   "OutputID": <uuid>,
+ *   "FileName": <file name, as listed by Netmorph/ListOutputFiles>,
+ *   "Offset": <first byte, optional, default 0>,
+ *   "Length": <bytes, optional, default 16 MiB, at most 64 MiB>
+ * }
+ * Responds:
+ * {
+ *   "StatusCode": <StatusCode>,
+ *   "FileData": <base64-encoded bytes>,
+ *   "Offset": <first byte returned>,
+ *   "Length": <number of bytes returned>,
+ *   "FileBytes": <total size of the file>,
+ *   "EOF": <true if the chunk reaches the end of the file>
+ * }
+ */
+std::string NetmorphRPCInterface::NetmorphGetOutputFile(std::string _JSONRequest) {
+
+    API::HandlerData Handle(_JSONRequest, Logger_, "Netmorph/GetOutputFile", Simulations_, true, true);
+    if (Handle.HasError()) {
+        return Handle.ErrResponse();
+    }
+
+    std::string OutputID, FileName;
+    if (!Handle.GetParString("OutputID", OutputID) || !Handle.GetParString("FileName", FileName)) {
+        return Handle.ErrResponse();
+    }
+    int64_t Offset = 0, Length = kDefaultChunkBytes;
+    if (!GetOptionalInt64(Handle.ReqJSON(), "Offset", Offset) || !GetOptionalInt64(Handle.ReqJSON(), "Length", Length)
+        || Offset < 0 || Length <= 0) {
+        return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+    }
+    Length = std::min(Length, kMaxChunkBytes);
+    if (!ValidOutputID(OutputID) || !ValidOutputFileName(FileName)) {
+        Logger_->Log("Netmorph/GetOutputFile: rejected output ID '"+OutputID+"' or file name '"+FileName+"'", 8);
+        return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+    }
+
+    std::error_code Err;
+    std::filesystem::path FilePath = std::filesystem::path(NetmorphOutputRoot(Handle.RequestUsername())) / OutputID / FileName;
+    // Output directories are world-writable, so refuse symlinks that could point elsewhere.
+    if (std::filesystem::is_symlink(FilePath, Err) || std::filesystem::is_symlink(FilePath.parent_path(), Err)
+        || !std::filesystem::is_regular_file(FilePath, Err)) {
+        Logger_->Log("Netmorph/GetOutputFile: no regular file "+FilePath.string(), 6);
+        return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+    }
+    int64_t FileBytes = int64_t(std::filesystem::file_size(FilePath, Err));
+    if (Err || Offset > FileBytes) {
+        return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+    }
+    Length = std::min(Length, FileBytes - Offset);
+
+    std::ifstream File(FilePath, std::ios::binary);
+    std::string Data(size_t(Length), '\0');
+    File.seekg(Offset);
+    File.read(Data.data(), Length);
+    if (File.gcount() != Length) {
+        Logger_->Log("Netmorph/GetOutputFile: short read from "+FilePath.string(), 8);
+        return Handle.ErrResponse(API::BGStatusGeneralFailure);
+    }
+
+    nlohmann::json ResponseJSON;
+    ResponseJSON["StatusCode"] = Handle.GetStatus();
+    ResponseJSON["FileData"] = base64_encode(reinterpret_cast<const unsigned char*>(Data.data()), Data.size());
+    ResponseJSON["Offset"] = Offset;
+    ResponseJSON["Length"] = Length;
+    ResponseJSON["FileBytes"] = FileBytes;
+    ResponseJSON["EOF"] = (Offset + Length >= FileBytes);
+    return Handle.ResponseAndStoreRequest(ResponseJSON);
 }
 
 }; // Close Namespace Simulator
