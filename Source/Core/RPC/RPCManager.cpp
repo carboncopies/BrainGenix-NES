@@ -162,7 +162,7 @@ bool BadReqID(int ReqID) {
  *   <more requests>
  * ]
  */
-std::string RPCManager::NESRequest(std::string _JSONRequest, int _SimulationIDOverride) { // Generic JSON-based NES requests.
+std::string RPCManager::NESRequest(std::string _JSONRequest, int _SimulationIDOverride, const std::string& _UsernameOverride) { // Generic JSON-based NES requests.
 
     // Parse Request
     //Logger_->Log(_JSONRequest, 3);
@@ -234,6 +234,10 @@ std::string RPCManager::NESRequest(std::string _JSONRequest, int _SimulationIDOv
                 // Logger_->Log("DEBUG -> Got Request For '" + ReqFunc + "'", 0);
                 if (_SimulationIDOverride != -1) {
                     ReqParams["SimulationID"] = _SimulationIDOverride;
+                    if (!_UsernameOverride.empty()) {
+                        ReqParams["RequestUsername"] = _UsernameOverride;
+                        ReqParams.erase("RequestUserRole");
+                    }
                 }
                 std::string Response = it->second(ReqParams.dump()); // Calls the handler.
                 // *** TODO: Either:

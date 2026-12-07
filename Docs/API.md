@@ -28,9 +28,20 @@ We use JSON requests, so the route and example requests are listed below:
 - **Owner.** A simulation belongs to the API user who created (or loaded) it;
   later requests from another user don't change its owner. Its output files are
   written under that owner's storage folder.
-- **Saved request history.** Requests to routes named `.../Get...` only read
-  state and are not stored in a simulation's request history (used by
-  `Simulation/Save`).
+- **Who may do what.** Any user may read any simulation (routes named
+  `.../Get...` or `.../List...`) and any stored data, e.g. load another user's
+  saved simulation or fetch their Netmorph output. Only the owner, or a user
+  with the API role `admin`, may change, run, save or delete a simulation;
+  other users get status 4 (`BGStatusUnauthorizedInvalidNoToken`). Loading a
+  saved simulation makes a new simulation owned by the loader.
+- **Paths stay in the storage area.** File handles and names sent by clients
+  (image handles, saved simulation and model names) are resolved inside NES's
+  storage area only. Absolute paths elsewhere, `..` that leads outside it,
+  symlinks out of it, and files relative to NES's working directory are
+  refused. Writes go only to the owner's own folder.
+- **Saved request history.** Requests to routes named `.../Get...` or
+  `.../List...` only read state and are not stored in a simulation's request
+  history (used by `Simulation/Save`).
 
 
 ### Simulation - Create
@@ -951,17 +962,19 @@ We use JSON requests, so the route and example requests are listed below:
 
 
 ### Netmorph - ListOutputs
-Lists the caller's stored Netmorph output directories (under `NetmorphOutput/` in the caller's NES storage root). Needs no simulation, so it also works for finished runs, deleted simulations and after an NES restart.
+Lists the stored Netmorph output directories of the caller, or of another user named in `Owner` (stored data is readable by all users). They are under `NetmorphOutput/` in that user's NES storage root. Needs no simulation, so it also works for finished runs, deleted simulations and after an NES restart.
  - Name: `Netmorph/ListOutputs`
  - Query:
 ```json
     [
+        Owner: `str` (optional, default: the caller)
     ]
 ```
  - Response (sorted by `ModifiedUnix`, oldest first):
 ```json
     [
         StatusCode: ENUM_STATUS_CODE,
+        Owner: str,
         Outputs: list<{OutputID: str, ModifiedUnix: int, Bytes: int, NumFiles: int, InProgress: bool}>
     ]
 ```
@@ -979,6 +992,7 @@ Lists the caller's stored Netmorph output directories (under `NetmorphOutput/` i
 ```json
     [
         StatusCode: ENUM_STATUS_CODE,
+        Owner: str,
         Files: list<{Name: str, Bytes: int, ModifiedUnix: int}>,
         InProgress: bool
     ]
@@ -1000,6 +1014,7 @@ Returns part of a file from a stored Netmorph output directory. Fetch a large fi
 ```json
     [
         StatusCode: ENUM_STATUS_CODE,
+        Owner: str,
         FileData: Base64EncodedString,
         Offset: int,
         Length: int,
@@ -1008,7 +1023,7 @@ Returns part of a file from a stored Netmorph output directory. Fetch a large fi
         InProgress: bool
     ]
 ```
-`OutputID` may contain only letters, digits and `-`. `FileName` may not contain `/`, `\` or `..`, nor start with `.`, and symlinks are refused. `Netmorph/GetFile` (by `SimulationID`) now applies the same file name rule.
+`ListOutputFiles` and `GetOutputFile` find an `OutputID` in any user's storage (output IDs are unique) and report its `Owner`. `OutputID` may contain only letters, digits and `-`. `FileName` may not contain `/`, `\` or `..`, nor start with `.`, and symlinks are refused. `Netmorph/GetFile` (by `SimulationID`) now applies the same file name rule.
 
 
 

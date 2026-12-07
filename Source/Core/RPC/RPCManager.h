@@ -142,7 +142,10 @@ public:
 
 
 
-    std::string NESRequest(std::string _JSONRequest, int _SimulationIDOverride = -1); // Generic JSON-based NES requests.
+    // Generic JSON-based NES requests. When replaying a saved simulation into a new
+    // one, _SimulationIDOverride is its ID and _UsernameOverride its owner: replayed
+    // requests then act as that owner, not as whoever made (or saved) the original.
+    std::string NESRequest(std::string _JSONRequest, int _SimulationIDOverride = -1, const std::string& _UsernameOverride = "");
 
 
     /**

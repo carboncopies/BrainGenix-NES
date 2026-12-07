@@ -123,6 +123,31 @@ int OpenOutputFile(const std::string& _Root, const std::string& _OutputID, const
     return FileFD;
 }
 
+// The user whose NetmorphOutput directory holds _OutputID, or "" if none does.
+// Output IDs are UUIDs, so at most one user has it; data is readable by all
+// users, so any user's directory is searched (the caller's own first).
+// Symlinked user or output directories are skipped.
+std::string FindOutputOwner(const std::string& _OutputID, const std::string& _Preferred) {
+    auto Holds = [&](const std::string& _User) {
+        std::filesystem::path UserDir(Util::Storage::UserRoot(_User));
+        return IsRealDirectory(UserDir) && IsRealDirectory(UserDir / "NetmorphOutput")
+            && IsRealDirectory(UserDir / "NetmorphOutput" / _OutputID);
+    };
+    std::string Preferred = Util::Storage::SanitizeUsername(_Preferred);
+    if (Holds(Preferred)) {
+        return Preferred;
+    }
+    std::error_code Err;
+    std::filesystem::directory_iterator It(Util::Storage::GetOutputBasePath(), Err), End;
+    for (; !Err && It != End; It.increment(Err)) {
+        std::string User = It->path().filename().string();
+        if (User != Preferred && User == Util::Storage::SanitizeUsername(User) && Holds(User)) {
+            return User;
+        }
+    }
+    return "";
+}
+
 constexpr int64_t kDefaultChunkBytes = 16*1024*1024;
 constexpr int64_t kMaxChunkBytes = 64*1024*1024;
 
@@ -427,10 +452,24 @@ std::string NetmorphRPCInterface::NetmorphListOutputs(std::string _JSONRequest) 
         return Handle.ErrResponse();
     }
 
+    // Lists the caller's own outputs unless another user is named (data is readable by all).
+    std::string Owner = Util::Storage::SanitizeUsername(Handle.RequestUsername());
+    if (Handle.ReqJSON().contains("Owner")) {
+        if (!Handle.ReqJSON()["Owner"].is_string()) {
+            return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+        }
+        Owner = Util::Storage::SanitizeUsername(Handle.ReqJSON()["Owner"].get<std::string>());
+    }
     nlohmann::json Outputs = nlohmann::json::array();
-    std::filesystem::path Root(NetmorphOutputRoot(Handle.RequestUsername()));
+    std::filesystem::path Root(NetmorphOutputRoot(Owner));
+    if (!IsRealDirectory(Util::Storage::UserRoot(Owner)) || !IsRealDirectory(Root)) {
+        Root.clear(); // nothing listed (no such user, or not a real directory)
+    }
     std::error_code Err;
-    std::filesystem::directory_iterator It(Root, Err), End;
+    std::filesystem::directory_iterator It, End;
+    if (!Root.empty()) {
+        It = std::filesystem::directory_iterator(Root, Err);
+    }
     for (; !Err && It != End; It.increment(Err)) {
         std::string OutputID = It->path().filename().string();
         if (!ValidOutputID(OutputID) || !IsRealDirectory(It->path())) {
@@ -456,6 +495,7 @@ std::string NetmorphRPCInterface::NetmorphListOutputs(std::string _JSONRequest) 
 
     nlohmann::json ResponseJSON;
     ResponseJSON["StatusCode"] = Handle.GetStatus();
+    ResponseJSON["Owner"] = Owner;
     ResponseJSON["Outputs"] = Outputs;
     return Handle.ResponseAndStoreRequest(ResponseJSON);
 }
@@ -488,11 +528,12 @@ std::string NetmorphRPCInterface::NetmorphListOutputFiles(std::string _JSONReque
         return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
     }
 
-    std::filesystem::path Dir = std::filesystem::path(NetmorphOutputRoot(Handle.RequestUsername())) / OutputID;
-    if (!IsRealDirectory(Dir)) {
-        Logger_->Log("Netmorph/ListOutputFiles: no output directory "+Dir.string(), 6);
+    std::string Owner = FindOutputOwner(OutputID, Handle.RequestUsername());
+    if (Owner.empty()) {
+        Logger_->Log("Netmorph/ListOutputFiles: no output directory with ID "+OutputID, 6);
         return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
     }
+    std::filesystem::path Dir = std::filesystem::path(NetmorphOutputRoot(Owner)) / OutputID;
 
     nlohmann::json Files = nlohmann::json::array();
     for (const OutputFileInfo& File : ListRegularFiles(Dir)) {
@@ -508,6 +549,7 @@ std::string NetmorphRPCInterface::NetmorphListOutputFiles(std::string _JSONReque
 
     nlohmann::json ResponseJSON;
     ResponseJSON["StatusCode"] = Handle.GetStatus();
+    ResponseJSON["Owner"] = Owner;
     ResponseJSON["Files"] = Files;
     ResponseJSON["InProgress"] = OutputInProgress(OutputID);
     return Handle.ResponseAndStoreRequest(ResponseJSON);
@@ -557,7 +599,12 @@ std::string NetmorphRPCInterface::NetmorphGetOutputFile(std::string _JSONRequest
 
     // Output directories are world-writable, so open without following symlinks
     // and check the opened file itself, rather than checking the path first.
-    std::string Root = NetmorphOutputRoot(Handle.RequestUsername());
+    std::string Owner = FindOutputOwner(OutputID, Handle.RequestUsername());
+    if (Owner.empty()) {
+        Logger_->Log("Netmorph/GetOutputFile: no output directory with ID "+OutputID, 6);
+        return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+    }
+    std::string Root = NetmorphOutputRoot(Owner);
     std::string FilePath = Root + "/" + OutputID + "/" + FileName;
     int FD = OpenOutputFile(Root, OutputID, FileName);
     struct stat Info;
@@ -595,6 +642,7 @@ std::string NetmorphRPCInterface::NetmorphGetOutputFile(std::string _JSONRequest
 
     nlohmann::json ResponseJSON;
     ResponseJSON["StatusCode"] = Handle.GetStatus();
+    ResponseJSON["Owner"] = Owner;
     ResponseJSON["FileData"] = base64_encode(reinterpret_cast<const unsigned char*>(Data.data()), Data.size());
     ResponseJSON["Offset"] = Offset;
     ResponseJSON["Length"] = Length;

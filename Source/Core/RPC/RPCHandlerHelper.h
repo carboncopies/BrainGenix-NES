@@ -60,6 +60,7 @@ protected:
     // for the whole handler: handlers on one Simulation run one at a time.
     std::unique_lock<std::recursive_mutex> SimLock_;
     std::string RequestUsername_ = "anonymous";
+    std::string RequestUserRole_; // "admin" may change any Simulation
 
 public:
     HandlerData(const std::string& _JSONRequest, BG::Common::Logger::LoggingSystem* _Logger, std::string _RoutePath, Simulations _Simulations, bool PermitBusy = false, bool NoSimulation = false);
@@ -99,6 +100,7 @@ public:
 
     const nlohmann::json& ReqJSON() const;
     std::string RequestUsername() const;
+    std::string RequestUserRole() const;
 
     //bool CheckCompatibility(Simulator::SimulationNeuronClass _NewObjectCategory);
 

@@ -53,6 +53,10 @@ HandlerData::HandlerData(const std::string& _JSONRequest, BG::Common::Logger::Lo
             RequestUsername_ = "anonymous";
         }
     }
+    // Set by the API from the login token, like RequestUsername.
+    if (RequestJSON.contains("RequestUserRole") && RequestJSON["RequestUserRole"].is_string()) {
+        RequestUserRole_ = RequestJSON["RequestUserRole"].get<std::string>();
+    }
 
     // bool isloadingsim = (ManTaskData != nullptr); // Man.IsLoadingSim();
     // if (isloadingsim && (_Source == "SimulationLoad")) { // *** PERHAPS WE CAN ALLOW THIS (AS WE USE LOCAL PARAMS NOW)?
@@ -117,6 +121,19 @@ HandlerData::HandlerData(const std::string& _JSONRequest, BG::Common::Logger::Lo
         BG::NES::Util::Storage::EnsureUserRoot(ThisSimulation->OwnerUsername);
     } else if (ThisSimulation->OwnerUsername.empty()) {
         ThisSimulation->OwnerUsername = "anonymous";
+    }
+
+    // Everyone may read any Simulation (Get* and List* routes); only its owner,
+    // or an admin, may change, run, save or delete it.
+    if (!IsReadOnlyRoute(RoutePath_) && ThisSimulation->OwnerUsername != "anonymous"
+        && RequestUsername_ != ThisSimulation->OwnerUsername && RequestUserRole_ != "admin") {
+        Logger_->Log(RoutePath_ + " refused: user '" + RequestUsername_ + "' may not change simulation "
+                     + std::to_string(SimulationID) + ", which belongs to '" + ThisSimulation->OwnerUsername + "'", 7);
+        Status = BGStatusCode::BGStatusUnauthorizedInvalidNoToken;
+        ThisSimulation = nullptr;
+        SimLock_.unlock();
+        SimRef_.reset();
+        return;
     }
 
     if (!PermitBusy && (ThisSimulation->IsProcessing || ThisSimulation->WorkRequested)) {
@@ -214,6 +231,10 @@ Simulator::Simulation* HandlerData::Sim() const {
 
 const nlohmann::json& HandlerData::ReqJSON() const {
     return RequestJSON;
+}
+
+std::string HandlerData::RequestUserRole() const {
+    return RequestUserRole_;
 }
 
 std::string HandlerData::RequestUsername() const {

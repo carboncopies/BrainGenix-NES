@@ -884,7 +884,7 @@ void SimulationRPCInterface::SimLoadingTask(API::ManagerTaskData& TaskData) {
     size_t NewSimID = Sim->ID;
     TaskData.ReplaceSimulationID = NewSimID;
 
-    RPCManager_->NESRequest(TaskData.InputData, NewSimID);
+    RPCManager_->NESRequest(TaskData.InputData, NewSimID, Sim->OwnerUsername);
     nlohmann::json Output;
     Output["SimulationID"] = TaskData.ReplaceSimulationID;
     TaskData.Finish(std::move(Output), API::ManagerTaskStatus::Success);

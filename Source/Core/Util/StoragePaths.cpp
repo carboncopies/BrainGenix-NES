@@ -31,9 +31,47 @@ std::string StripDotSlash(std::string Path) {
     return Path;
 }
 
+// True if _Path lies inside _Dir once "..", "." and symlinks in the parts that
+// exist are resolved. Paths that come from clients must pass this, so that a
+// handle like "/etc/passwd", "../../x" or a symlink can't reach other files.
+bool InsideDir(const std::filesystem::path& _Path, const std::filesystem::path& _Dir) {
+    std::error_code Error;
+    std::filesystem::path Dir = std::filesystem::weakly_canonical(_Dir, Error);
+    if (Error) {
+        return false;
+    }
+    if (Dir.filename().empty()) { // trailing separator
+        Dir = Dir.parent_path();
+    }
+    std::filesystem::path Canonical = std::filesystem::weakly_canonical(_Path, Error);
+    if (Error) {
+        return false;
+    }
+    auto DirIt = Dir.begin();
+    auto PathIt = Canonical.begin();
+    for (; DirIt != Dir.end(); ++DirIt, ++PathIt) {
+        if (PathIt == Canonical.end() || *PathIt != *DirIt) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ExistsInside(const std::filesystem::path& _Path, const std::filesystem::path& _Dir) {
+    std::error_code Error;
+    return InsideDir(_Path, _Dir) && std::filesystem::exists(_Path, Error);
+}
+
 // Shared lab storage: any OS user can read/write, independent of NES process owner.
 void MakeWorldWritable(const std::filesystem::path& Path) {
     std::error_code Error;
+    // Already world rwx (e.g. made by another OS user's NES): nothing to do.
+    // Only the owner may chmod, so trying anyway fails and logs a warning.
+    std::filesystem::file_status Status = std::filesystem::status(Path, Error);
+    if (!Error && (Status.permissions() & kWorldRwx) == kWorldRwx) {
+        return;
+    }
+    Error.clear();
     std::filesystem::permissions(Path, kWorldRwx, std::filesystem::perm_options::replace, Error);
     if (Error) {
         std::cerr << "[Storage] Warning: failed to set world rwx on '" << Path.string()
@@ -107,6 +145,9 @@ std::string SanitizeUsername(const std::string& Username) {
             Sanitized += Character;
         }
     }
+    // No leading dots: "." and ".." would point at the base or its parent.
+    std::string::size_type First = Sanitized.find_first_not_of('.');
+    Sanitized = (First == std::string::npos) ? "" : Sanitized.substr(First);
     return Sanitized.empty() ? "anonymous" : Sanitized;
 }
 
@@ -115,59 +156,55 @@ std::string UserRoot(const std::string& Username) {
 }
 
 std::string Resolve(const std::string& Username, const std::string& RelativePath) {
+    std::string Root = UserRoot(Username);
     if (RelativePath.empty()) {
-        return UserRoot(Username);
+        return Root;
     }
-    if (LooksAbsolute(RelativePath)) {
-        return RelativePath;
+    std::filesystem::path Result = LooksAbsolute(RelativePath)
+        ? std::filesystem::path(RelativePath)
+        : std::filesystem::path(Root) / StripDotSlash(RelativePath);
+    // Resolved paths are where a user's data is written, so they must stay
+    // inside that user's own root.
+    if (!InsideDir(Result, Root)) {
+        std::cerr << "[Storage] Refused path outside " << Root << ": '" << RelativePath << "'\n";
+        return "";
     }
-    return (std::filesystem::path(UserRoot(Username)) / StripDotSlash(RelativePath)).string();
+    return Result.string();
 }
 
 std::string FindExisting(const std::string& RelativePath, const std::string& PreferredUsername) {
     if (RelativePath.empty()) {
         return "";
     }
+    // Data is readable by all users, so any user's directory may hold it, but
+    // never anything outside the output base (absolute paths, "..", symlinks,
+    // or files relative to the NES working directory).
     if (LooksAbsolute(RelativePath)) {
-        return std::filesystem::exists(RelativePath) ? RelativePath : "";
+        return ExistsInside(RelativePath, OutputBasePath_) ? RelativePath : "";
     }
 
     std::string CleanRelative = StripDotSlash(RelativePath);
     if (!PreferredUsername.empty()) {
-        std::string Candidate = Resolve(PreferredUsername, CleanRelative);
-        if (std::filesystem::exists(Candidate)) {
-            return Candidate;
+        std::filesystem::path Candidate = std::filesystem::path(UserRoot(PreferredUsername)) / CleanRelative;
+        if (ExistsInside(Candidate, OutputBasePath_)) {
+            return Candidate.string();
         }
     }
 
     std::error_code Error;
-    if (!std::filesystem::exists(OutputBasePath_, Error) || !std::filesystem::is_directory(OutputBasePath_, Error)) {
-        // Fall back to legacy CWD-relative behavior during migration.
-        if (std::filesystem::exists(CleanRelative)) {
-            return CleanRelative;
-        }
-        return "";
-    }
-
-    for (const auto& Entry : std::filesystem::directory_iterator(OutputBasePath_, Error)) {
-        if (Error || !Entry.is_directory()) {
+    std::filesystem::directory_iterator It(OutputBasePath_, Error), End;
+    for (; !Error && It != End; It.increment(Error)) {
+        std::error_code EntryError;
+        if (!It->is_directory(EntryError)) {
             continue;
         }
-        std::string Candidate = (Entry.path() / CleanRelative).string();
-        if (std::filesystem::exists(Candidate)) {
-            return Candidate;
-        }
+        std::filesystem::path Candidate = It->path() / CleanRelative;
         // Also try common compressed/alternate suffixes used by GetImage.
-        if (std::filesystem::exists(Candidate + ".gz")) {
-            return Candidate;
+        if (ExistsInside(Candidate, OutputBasePath_)
+            || ExistsInside(Candidate.string() + ".gz", OutputBasePath_)
+            || ExistsInside(Candidate.string() + ".jpg", OutputBasePath_)) {
+            return Candidate.string();
         }
-        if (std::filesystem::exists(Candidate + ".jpg")) {
-            return Candidate;
-        }
-    }
-
-    if (std::filesystem::exists(CleanRelative)) {
-        return CleanRelative;
     }
     return "";
 }
