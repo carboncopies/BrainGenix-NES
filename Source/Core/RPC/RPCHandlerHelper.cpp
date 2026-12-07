@@ -26,7 +26,7 @@ namespace API {
 static bool IsReadOnlyRoute(const std::string& _RoutePath) {
     std::string::size_type Slash = _RoutePath.rfind('/');
     std::string Last = (Slash == std::string::npos) ? _RoutePath : _RoutePath.substr(Slash + 1);
-    return Last.rfind("Get", 0) == 0;
+    return Last.rfind("Get", 0) == 0 || Last.rfind("List", 0) == 0;
 }
 
 // Handy class for standard handler data.

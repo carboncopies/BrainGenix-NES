@@ -16,16 +16,21 @@ Each test checks that NES still answers afterwards. Tests:
   taskpoll     many threads polling ManTaskStatus while GetConnectome results
                are published, then deleting while polls continue
   deleterun    deleting a simulation while its Netmorph run is in progress
+  routes       Netmorph/ListOutputs, ListOutputFiles and GetOutputFile:
+               InProgress during and after a run, bad IDs and file names,
+               a planted symlink (needs -outputroot), chunked reads
   nesting      deeply nested JSON (run last: a stack overflow is a crash)
 
 Usage:
   StressTest.py -port 8101 [-host localhost] [-tests all|name,name] [-n 48]
                 [-model <netmorph model file>] [-nespid <pid>]
+                [-outputroot <test NES Output_BasePath>]
 
 Needs the msgpack package (python3-msgpack).
 """
 
 import argparse
+import base64
 import itertools
 import json
 import os
@@ -344,6 +349,120 @@ def test_deleterun(nes, res, args):
     res.check(nes.alive(), "deleterun: NES stopped answering")
 
 
+def b64(r):
+    return base64.b64decode(r.get("FileData", ""))
+
+
+def test_routes(nes, res, args):
+    r = nes.req("Netmorph/ListOutputs")
+    if not res.check(r.get("StatusCode") == 0 and isinstance(r.get("Outputs"), list),
+                     "routes: ListOutputs failed: %s" % r):
+        return
+    before = {o["OutputID"] for o in r["Outputs"]}
+
+    # A run's output is listed as InProgress while it runs, and not afterwards.
+    sim_id = nes.create("stress-routes")
+    s = start_netmorph(nes, sim_id, args.model_content)
+    if not res.check(s.get("StatusCode") == 0, "routes: Netmorph start failed: %s" % s):
+        return
+    out_id = s["NetmorphOutputDirectory"].rstrip("/").split("/")[-1]
+    r = nes.req("Netmorph/ListOutputs")
+    entry = [o for o in r.get("Outputs", []) if o["OutputID"] == out_id]
+    res.check(len(entry) == 1 and out_id not in before, "routes: new output %s not listed once: %s" % (out_id, entry))
+    status = nes.req("Netmorph/GetStatus", SimulationID=sim_id).get("NetmorphStatus")
+    if status != "Done" and entry:
+        res.check(entry[0].get("InProgress") is True, "routes: running output not InProgress: %s (status %s)" % (entry[0], status))
+    nes.wait_netmorph(sim_id)
+    r = nes.req("Netmorph/ListOutputs")
+    entry = [o for o in r.get("Outputs", []) if o["OutputID"] == out_id]
+    res.check(len(entry) == 1 and entry[0].get("InProgress") is False and entry[0].get("NumFiles", 0) > 0,
+              "routes: finished output not listed as done with files: %s" % entry)
+
+    r = nes.req("Netmorph/ListOutputFiles", OutputID=out_id)
+    files = r.get("Files", [])
+    res.check(r.get("StatusCode") == 0 and files and r.get("InProgress") is False,
+              "routes: ListOutputFiles failed: %s" % {k: v for k, v in r.items() if k != "Files"})
+    if files:
+        # Fetch the largest file whole, then in small chunks, and compare.
+        f = max(files, key=lambda x: x["Bytes"])
+        whole = nes.req("Netmorph/GetOutputFile", OutputID=out_id, FileName=f["Name"])
+        data = b64(whole)
+        res.check(whole.get("StatusCode") == 0 and whole.get("EOF") is True and len(data) == f["Bytes"]
+                  and whole.get("FileBytes") == f["Bytes"],
+                  "routes: whole-file read of %s gave %d of %d bytes" % (f["Name"], len(data), f["Bytes"]))
+        chunk, parts, offset = max(1, f["Bytes"] // 7 + 1), [], 0
+        while True:
+            c = nes.req("Netmorph/GetOutputFile", OutputID=out_id, FileName=f["Name"], Offset=offset, Length=chunk)
+            if not res.check(c.get("StatusCode") == 0, "routes: chunk at %d failed: %s" % (offset, c.get("StatusCode"))):
+                break
+            parts.append(b64(c))
+            offset += c["Length"]
+            if c.get("EOF"):
+                break
+        res.check(b"".join(parts) == data, "routes: chunked read differs from whole read")
+        r = nes.req("Netmorph/GetOutputFile", OutputID=out_id, FileName=f["Name"], Offset=f["Bytes"] + 1)
+        res.check(r.get("StatusCode") != 0, "routes: Offset past end accepted")
+        for bad in ({"Offset": -1}, {"Length": 0}, {"Offset": "x"}, {"Length": 1.5}):
+            r = nes.req("Netmorph/GetOutputFile", OutputID=out_id, FileName=f["Name"], **bad)
+            res.check(r.get("StatusCode") != 0, "routes: bad parameter %s accepted" % bad)
+
+    # Bad output IDs and file names are refused.
+    for bad_id in ("", "..", "../" + out_id, out_id + "/..", "a/b", "x" * 65, "no-such-output-0000"):
+        r = nes.req("Netmorph/ListOutputFiles", OutputID=bad_id)
+        res.check(r.get("StatusCode") != 0, "routes: ListOutputFiles accepted OutputID %r" % bad_id)
+        r = nes.req("Netmorph/GetOutputFile", OutputID=bad_id, FileName="net.obj")
+        res.check(r.get("StatusCode") != 0, "routes: GetOutputFile accepted OutputID %r" % bad_id)
+    for bad_name in ("", ".", "..", "../x", "a/b", "/etc/passwd", ".hidden", "x\\y", "x\ny"):
+        r = nes.req("Netmorph/GetOutputFile", OutputID=out_id, FileName=bad_name)
+        res.check(r.get("StatusCode") != 0, "routes: GetOutputFile accepted FileName %r" % bad_name)
+    r = nes.req("Netmorph/GetFile", SimulationID=sim_id, FileID="../../../../etc/passwd")
+    res.check(r.get("StatusCode") != 0, "routes: GetFile accepted a path outside the output directory")
+
+    # Symlinks planted in the output area are refused (only when we can see it).
+    if args.outputroot:
+        root = os.path.join(args.outputroot, USER, "NetmorphOutput")
+        link_file = os.path.join(root, out_id, "planted-link")
+        link_dir = os.path.join(root, "planted-dir-link")
+        try:
+            os.symlink("/etc/passwd", link_file)
+            os.symlink(os.path.join(root, out_id), link_dir)
+            r = nes.req("Netmorph/GetOutputFile", OutputID=out_id, FileName="planted-link")
+            res.check(r.get("StatusCode") != 0, "routes: GetOutputFile followed a symlinked file")
+            r = nes.req("Netmorph/ListOutputFiles", OutputID=out_id)
+            res.check("planted-link" not in [x["Name"] for x in r.get("Files", [])],
+                      "routes: ListOutputFiles listed a symlink")
+            r = nes.req("Netmorph/ListOutputFiles", OutputID="planted-dir-link")
+            res.check(r.get("StatusCode") != 0, "routes: ListOutputFiles followed a symlinked directory")
+            r = nes.req("Netmorph/GetOutputFile", OutputID="planted-dir-link", FileName=files[0]["Name"] if files else "x")
+            res.check(r.get("StatusCode") != 0, "routes: GetOutputFile went through a symlinked directory")
+            r = nes.req("Netmorph/ListOutputs")
+            res.check("planted-dir-link" not in [o["OutputID"] for o in r.get("Outputs", [])],
+                      "routes: ListOutputs listed a symlinked directory")
+        finally:
+            for p in (link_file, link_dir):
+                if os.path.islink(p):
+                    os.unlink(p)
+    else:
+        print("    (no -outputroot: symlink checks skipped)")
+
+    # Many readers at once while the output is listed and read.
+    def reader(i):
+        r1 = nes.req("Netmorph/ListOutputs")
+        r2 = nes.req("Netmorph/ListOutputFiles", OutputID=out_id)
+        return r1.get("StatusCode") == 0 and r2.get("StatusCode") == 0
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        ok = list(pool.map(reader, range(64)))
+    res.check(all(ok), "routes: %d of 64 concurrent list calls failed" % ok.count(False))
+
+    d = nes.delete(sim_id)
+    res.check(d.get("TaskStatus") == 0, "routes: delete failed: %s" % d)
+    # Output stays reachable by its ID after the simulation is gone.
+    r = nes.req("Netmorph/ListOutputFiles", OutputID=out_id)
+    res.check(r.get("StatusCode") == 0 and r.get("InProgress") is False,
+              "routes: output not reachable after its simulation was deleted: %s" % r.get("StatusCode"))
+    res.check(nes.alive(), "routes: NES stopped answering")
+
+
 def test_nesting(nes, res, args):
     # Deeply nested JSON can overflow the stack while parsing or freeing it:
     # a crash, not an exception, so it runs last.
@@ -359,7 +478,8 @@ def test_nesting(nes, res, args):
 
 
 TESTS = [("malformed", test_malformed), ("parallel", test_parallel), ("doubledelete", test_doubledelete),
-         ("netmorph", test_netmorph), ("taskpoll", test_taskpoll), ("deleterun", test_deleterun), ("nesting", test_nesting)]
+         ("netmorph", test_netmorph), ("taskpoll", test_taskpoll), ("deleterun", test_deleterun), ("routes", test_routes),
+         ("nesting", test_nesting)]
 
 
 def main():
@@ -370,6 +490,7 @@ def main():
     ap.add_argument("-n", type=int, default=48, help="simulations for the parallel test")
     ap.add_argument("-model", default=DEFAULT_MODEL, help="Netmorph model file for the Netmorph tests")
     ap.add_argument("-nespid", type=int, default=0, help="NES process ID, to report its memory")
+    ap.add_argument("-outputroot", default="", help="the test NES's Output_BasePath, if on this machine (symlink checks)")
     args = ap.parse_args()
 
     with open(args.model) as f:

@@ -8,6 +8,9 @@
 #include <cctype>
 #include <cstdint>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
 #include <Netmorph/NetmorphRPCInterface.h>
@@ -70,6 +73,56 @@ bool GetOptionalInt64(const nlohmann::json& _JSON, const std::string& _Name, int
     return true;
 }
 
+// Regular files directly in _Dir (no symlinks), without throwing if entries
+// disappear while listing (another process may delete output meanwhile).
+struct OutputFileInfo {
+    std::string Name;
+    int64_t Bytes = 0;
+    int64_t ModifiedUnix = 0;
+};
+std::vector<OutputFileInfo> ListRegularFiles(const std::filesystem::path& _Dir) {
+    std::vector<OutputFileInfo> Files;
+    std::error_code Err;
+    std::filesystem::directory_iterator It(_Dir, Err), End;
+    for (; !Err && It != End; It.increment(Err)) {
+        std::error_code EntryErr;
+        if (It->is_symlink(EntryErr) || !It->is_regular_file(EntryErr)) {
+            continue;
+        }
+        std::uintmax_t Size = It->file_size(EntryErr);
+        if (EntryErr) {
+            continue; // Removed meanwhile
+        }
+        Files.push_back({It->path().filename().string(), int64_t(Size), ModifiedUnixSeconds(It->path().string())});
+    }
+    return Files;
+}
+
+// True if _Path is a real directory, not a symlink to one.
+bool IsRealDirectory(const std::filesystem::path& _Path) {
+    std::error_code Err;
+    std::filesystem::file_status Status = std::filesystem::symlink_status(_Path, Err);
+    return !Err && std::filesystem::is_directory(Status);
+}
+
+// Opens _Root/_OutputID/_FileName for reading without following a symlink at
+// either of the last two steps, so a link swapped in after validation can't
+// redirect the read (output directories are world-writable). Returns -1 on failure.
+int OpenOutputFile(const std::string& _Root, const std::string& _OutputID, const std::string& _FileName) {
+    int RootFD = open(_Root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (RootFD < 0) {
+        return -1;
+    }
+    int DirFD = openat(RootFD, _OutputID.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(RootFD);
+    if (DirFD < 0) {
+        return -1;
+    }
+    int FileFD = openat(DirFD, _FileName.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    close(DirFD);
+    return FileFD;
+}
+
 constexpr int64_t kDefaultChunkBytes = 16*1024*1024;
 constexpr int64_t kMaxChunkBytes = 64*1024*1024;
 
@@ -92,6 +145,33 @@ NetmorphRPCInterface::NetmorphRPCInterface(BG::Common::Logger::LoggingSystem* _L
     _RPCManager->AddRoute("Netmorph/ListOutputFiles",  std::bind(&NetmorphRPCInterface::NetmorphListOutputFiles, this, std::placeholders::_1));
     _RPCManager->AddRoute("Netmorph/GetOutputFile",    std::bind(&NetmorphRPCInterface::NetmorphGetOutputFile, this, std::placeholders::_1));
 
+}
+
+void NetmorphRPCInterface::TrackActiveOutput(const std::string& _OutputID, const std::shared_ptr<Simulation>& _Sim) {
+    std::lock_guard<std::mutex> Lock(ActiveOutputsMtx_);
+    ActiveOutputs_[_OutputID] = _Sim;
+}
+
+// A run is in progress while its Simulation exists and its Netmorph state is
+// REQUESTED or WORKING. A Simulation runs one Netmorph run at a time, so once a
+// later run starts the earlier one has finished; StartSimulation drops the
+// earlier entry. Deleting a Simulation joins its Netmorph thread first, so an
+// expired entry means the run has ended.
+bool NetmorphRPCInterface::OutputInProgress(const std::string& _OutputID) {
+    std::lock_guard<std::mutex> Lock(ActiveOutputsMtx_);
+    auto It = ActiveOutputs_.find(_OutputID);
+    if (It == ActiveOutputs_.end()) {
+        return false;
+    }
+    std::shared_ptr<Simulation> Sim = It->second.lock();
+    if (Sim) {
+        NetmorphState State = Sim->NetmorphParams->State;
+        if (State == Netmorph_REQUESTED || State == Netmorph_WORKING) {
+            return true;
+        }
+    }
+    ActiveOutputs_.erase(It);
+    return false;
 }
 
 NetmorphRPCInterface::~NetmorphRPCInterface() {
@@ -195,7 +275,19 @@ std::string NetmorphRPCInterface::NetmorphStartSimulation(std::string _JSONReque
     }
     Params->OutputDirectory = NetmorphOutputPath;
     Params->Progress_percent = 0;
+    {
+        std::lock_guard<std::mutex> Lock(ActiveOutputsMtx_);
+        for (auto It = ActiveOutputs_.begin(); It != ActiveOutputs_.end(); ) {
+            std::shared_ptr<Simulation> Other = It->second.lock();
+            if (!Other || Other.get() == Handle.Sim()) {
+                It = ActiveOutputs_.erase(It);
+            } else {
+                ++It;
+            }
+        }
+    }
     Params->State = Netmorph_REQUESTED;
+    TrackActiveOutput(UUID, Handle.SimRef());
 
     // Start Worker Thread
     Handle.Sim()->NetmorphParams->Sim = Handle.Sim();
@@ -336,29 +428,27 @@ std::string NetmorphRPCInterface::NetmorphListOutputs(std::string _JSONRequest) 
     }
 
     nlohmann::json Outputs = nlohmann::json::array();
-    std::error_code Err;
     std::filesystem::path Root(NetmorphOutputRoot(Handle.RequestUsername()));
-    if (std::filesystem::is_directory(Root, Err)) {
-        for (const auto& Dir : std::filesystem::directory_iterator(Root, Err)) {
-            if (!Dir.is_directory(Err) || !ValidOutputID(Dir.path().filename().string())) {
-                continue;
-            }
-            int64_t Bytes = 0, NumFiles = 0, Newest = 0;
-            for (const auto& File : std::filesystem::directory_iterator(Dir.path(), Err)) {
-                if (!File.is_regular_file(Err)) {
-                    continue;
-                }
-                Bytes += int64_t(File.file_size(Err));
-                NumFiles++;
-                Newest = std::max(Newest, ModifiedUnixSeconds(File.path().string()));
-            }
-            nlohmann::json Entry;
-            Entry["OutputID"] = Dir.path().filename().string();
-            Entry["ModifiedUnix"] = Newest;
-            Entry["Bytes"] = Bytes;
-            Entry["NumFiles"] = NumFiles;
-            Outputs.push_back(Entry);
+    std::error_code Err;
+    std::filesystem::directory_iterator It(Root, Err), End;
+    for (; !Err && It != End; It.increment(Err)) {
+        std::string OutputID = It->path().filename().string();
+        if (!ValidOutputID(OutputID) || !IsRealDirectory(It->path())) {
+            continue;
         }
+        int64_t Bytes = 0, Newest = 0;
+        std::vector<OutputFileInfo> Files = ListRegularFiles(It->path());
+        for (const OutputFileInfo& File : Files) {
+            Bytes += File.Bytes;
+            Newest = std::max(Newest, File.ModifiedUnix);
+        }
+        nlohmann::json Entry;
+        Entry["OutputID"] = OutputID;
+        Entry["ModifiedUnix"] = Newest;
+        Entry["Bytes"] = Bytes;
+        Entry["NumFiles"] = int64_t(Files.size());
+        Entry["InProgress"] = OutputInProgress(OutputID);
+        Outputs.push_back(Entry);
     }
     std::sort(Outputs.begin(), Outputs.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
         return a["ModifiedUnix"].get<int64_t>() < b["ModifiedUnix"].get<int64_t>();
@@ -398,22 +488,18 @@ std::string NetmorphRPCInterface::NetmorphListOutputFiles(std::string _JSONReque
         return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
     }
 
-    std::error_code Err;
     std::filesystem::path Dir = std::filesystem::path(NetmorphOutputRoot(Handle.RequestUsername())) / OutputID;
-    if (!std::filesystem::is_directory(Dir, Err)) {
+    if (!IsRealDirectory(Dir)) {
         Logger_->Log("Netmorph/ListOutputFiles: no output directory "+Dir.string(), 6);
         return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
     }
 
     nlohmann::json Files = nlohmann::json::array();
-    for (const auto& File : std::filesystem::directory_iterator(Dir, Err)) {
-        if (!File.is_regular_file(Err)) {
-            continue;
-        }
+    for (const OutputFileInfo& File : ListRegularFiles(Dir)) {
         nlohmann::json Entry;
-        Entry["Name"] = File.path().filename().string();
-        Entry["Bytes"] = int64_t(File.file_size(Err));
-        Entry["ModifiedUnix"] = ModifiedUnixSeconds(File.path().string());
+        Entry["Name"] = File.Name;
+        Entry["Bytes"] = File.Bytes;
+        Entry["ModifiedUnix"] = File.ModifiedUnix;
         Files.push_back(Entry);
     }
     std::sort(Files.begin(), Files.end(), [](const nlohmann::json& a, const nlohmann::json& b) {
@@ -423,6 +509,7 @@ std::string NetmorphRPCInterface::NetmorphListOutputFiles(std::string _JSONReque
     nlohmann::json ResponseJSON;
     ResponseJSON["StatusCode"] = Handle.GetStatus();
     ResponseJSON["Files"] = Files;
+    ResponseJSON["InProgress"] = OutputInProgress(OutputID);
     return Handle.ResponseAndStoreRequest(ResponseJSON);
 }
 
@@ -468,26 +555,41 @@ std::string NetmorphRPCInterface::NetmorphGetOutputFile(std::string _JSONRequest
         return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
     }
 
-    std::error_code Err;
-    std::filesystem::path FilePath = std::filesystem::path(NetmorphOutputRoot(Handle.RequestUsername())) / OutputID / FileName;
-    // Output directories are world-writable, so refuse symlinks that could point elsewhere.
-    if (std::filesystem::is_symlink(FilePath, Err) || std::filesystem::is_symlink(FilePath.parent_path(), Err)
-        || !std::filesystem::is_regular_file(FilePath, Err)) {
-        Logger_->Log("Netmorph/GetOutputFile: no regular file "+FilePath.string(), 6);
+    // Output directories are world-writable, so open without following symlinks
+    // and check the opened file itself, rather than checking the path first.
+    std::string Root = NetmorphOutputRoot(Handle.RequestUsername());
+    std::string FilePath = Root + "/" + OutputID + "/" + FileName;
+    int FD = OpenOutputFile(Root, OutputID, FileName);
+    struct stat Info;
+    if (FD < 0 || fstat(FD, &Info) != 0 || !S_ISREG(Info.st_mode)) {
+        if (FD >= 0) {
+            close(FD);
+        }
+        Logger_->Log("Netmorph/GetOutputFile: no regular file "+FilePath, 6);
         return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
     }
-    int64_t FileBytes = int64_t(std::filesystem::file_size(FilePath, Err));
-    if (Err || Offset > FileBytes) {
+    int64_t FileBytes = int64_t(Info.st_size);
+    if (Offset > FileBytes) {
+        close(FD);
         return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
     }
     Length = std::min(Length, FileBytes - Offset);
 
-    std::ifstream File(FilePath, std::ios::binary);
     std::string Data(size_t(Length), '\0');
-    File.seekg(Offset);
-    File.read(Data.data(), Length);
-    if (File.gcount() != Length) {
-        Logger_->Log("Netmorph/GetOutputFile: short read from "+FilePath.string(), 8);
+    int64_t Got = 0;
+    while (Got < Length) {
+        ssize_t N = pread(FD, Data.data() + Got, size_t(Length - Got), off_t(Offset + Got));
+        if (N < 0 && errno == EINTR) {
+            continue;
+        }
+        if (N <= 0) {
+            break;
+        }
+        Got += N;
+    }
+    close(FD);
+    if (Got != Length) {
+        Logger_->Log("Netmorph/GetOutputFile: short read from "+FilePath, 8);
         return Handle.ErrResponse(API::BGStatusGeneralFailure);
     }
 
@@ -498,6 +600,7 @@ std::string NetmorphRPCInterface::NetmorphGetOutputFile(std::string _JSONRequest
     ResponseJSON["Length"] = Length;
     ResponseJSON["FileBytes"] = FileBytes;
     ResponseJSON["EOF"] = (Offset + Length >= FileBytes);
+    ResponseJSON["InProgress"] = OutputInProgress(OutputID);
     return Handle.ResponseAndStoreRequest(ResponseJSON);
 }
 

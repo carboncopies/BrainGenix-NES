@@ -962,10 +962,10 @@ Lists the caller's stored Netmorph output directories (under `NetmorphOutput/` i
 ```json
     [
         StatusCode: ENUM_STATUS_CODE,
-        Outputs: list<{OutputID: str, ModifiedUnix: int, Bytes: int, NumFiles: int}>
+        Outputs: list<{OutputID: str, ModifiedUnix: int, Bytes: int, NumFiles: int, InProgress: bool}>
     ]
 ```
-`OutputID` is the UUID directory name that `Netmorph/StartSimulation` returns as the last part of `NetmorphOutputDirectory`. `ModifiedUnix` is the newest file's modification time in seconds since 1970.
+`OutputID` is the UUID directory name that `Netmorph/StartSimulation` returns as the last part of `NetmorphOutputDirectory`. `ModifiedUnix` is the newest file's modification time in seconds since 1970. `InProgress` is true while a Netmorph run started by this NES process is still writing to that directory; its files may then be incomplete. It is false for finished runs and for output from before an NES restart.
 
 ### Netmorph - ListOutputFiles
  - Name: `Netmorph/ListOutputFiles`
@@ -979,7 +979,8 @@ Lists the caller's stored Netmorph output directories (under `NetmorphOutput/` i
 ```json
     [
         StatusCode: ENUM_STATUS_CODE,
-        Files: list<{Name: str, Bytes: int, ModifiedUnix: int}>
+        Files: list<{Name: str, Bytes: int, ModifiedUnix: int}>,
+        InProgress: bool
     ]
 ```
 
@@ -1003,7 +1004,8 @@ Returns part of a file from a stored Netmorph output directory. Fetch a large fi
         Offset: int,
         Length: int,
         FileBytes: int,
-        EOF: bool
+        EOF: bool,
+        InProgress: bool
     ]
 ```
 `OutputID` may contain only letters, digits and `-`. `FileName` may not contain `/`, `\` or `..`, nor start with `.`, and symlinks are refused. `Netmorph/GetFile` (by `SimulationID`) now applies the same file name rule.

@@ -18,6 +18,8 @@
 #include <thread>
 #include <mutex>
 #include <chrono>
+#include <map>
+#include <string>
 #include <assert.h>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
@@ -49,6 +51,17 @@ private:
     ConcurrentUniquePtrRegistry<Simulation>* Simulations_; /**Vector containing simulation instances. Index in this vector is the simulation's ID (Also stored in the simulation struct for reference.)*/
 
     BG::Common::Logger::LoggingSystem* Logger_ = nullptr; /**Pointer to the instance of the logging system*/
+
+    /**
+     * Output IDs of Netmorph runs started by this NES process, mapped to their
+     * Simulation, so the output routes can say whether a run is still writing
+     * to an output directory. Entries for finished runs are pruned on lookup.
+     */
+    std::mutex ActiveOutputsMtx_;
+    std::map<std::string, std::weak_ptr<Simulation>> ActiveOutputs_;
+
+    void TrackActiveOutput(const std::string& _OutputID, const std::shared_ptr<Simulation>& _Sim);
+    bool OutputInProgress(const std::string& _OutputID);
 
 
 public:

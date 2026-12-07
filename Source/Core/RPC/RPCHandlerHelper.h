@@ -94,6 +94,8 @@ public:
     std::string SimIDStr() const;
 
     Simulator::Simulation* Sim() const;
+    /** Shared reference to the Simulation (null if the route has none), e.g. to keep a weak_ptr to it. */
+    std::shared_ptr<Simulator::Simulation> SimRef() const { return SimRef_; }
 
     const nlohmann::json& ReqJSON() const;
     std::string RequestUsername() const;
