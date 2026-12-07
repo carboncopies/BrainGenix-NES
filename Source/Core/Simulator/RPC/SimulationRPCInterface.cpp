@@ -115,7 +115,18 @@ SimulationRPCInterface::~SimulationRPCInterface() {
     Logger_->Log("Joining Simulation Worker Threads", 2);
     for (unsigned int i = 0; i < SimulationThreads_.size(); i++) {
         //SimulationThreads_[i].join();
-        SimulationThreads_.read(i)->join();
+        std::thread* SimThread = SimulationThreads_.read(i);
+        if (SimThread && SimThread->joinable()) { // null once the Simulation was deleted
+            SimThread->join();
+        }
+    }
+
+    // Managed task threads must be joined before their std::thread objects are destroyed.
+    std::lock_guard<std::mutex> lock(ManTaskMtx);
+    for (auto& [TaskID, TaskData] : ManagerTasks) {
+        if (TaskData && TaskData->Task && TaskData->Task->joinable()) {
+            TaskData->Task->join();
+        }
     }
 }
 
@@ -133,22 +144,67 @@ bool LoadFileIntoString(const std::string& FilePath, std::string& FileContents) 
     return true;    
 }
 
-// A API::ManagerTaskData struct must have been prepared and the thread already launched.
+// A API::ManagerTaskData struct must have been prepared. The thread is launched here.
 int SimulationRPCInterface::AddManagerTask(std::unique_ptr<API::ManagerTaskData>& TaskData, TaskFunctionPtr TaskThread) {
-    std::lock_guard<std::mutex> lock(ManTaskMtx); 
+    std::lock_guard<std::mutex> lock(ManTaskMtx);
 
-    if (TaskData->InputSim) TaskData->InputSim->IncRunningManagedTasksCounter();
-    TaskData->Task = std::make_unique<std::thread>(TaskThread, this, TaskData.get());
+    ExpireManagerTasks();
+
+    if (TaskData->InputSim) {
+        // Keep the Simulation alive until the task ends, even if it is deleted meanwhile.
+        TaskData->InputSimRef = Simulations_.get(TaskData->InputSim->ID);
+        if (!TaskData->InputSimRef) {
+            Logger_->Log("Managed task refused: its Simulation was deleted", 8);
+            return -1;
+        }
+        TaskData->InputSim->IncRunningManagedTasksCounter();
+    }
 
     // Get Task ID
     int TaskID = NextManTaskID;
     NextManTaskID++;
     TaskData->ID = TaskID;
 
+    // An exception escaping a thread function terminates the whole server, so
+    // every task runs inside a catch-all that marks the task failed instead.
+    API::ManagerTaskData* Data = TaskData.get();
+    BG::Common::Logger::LoggingSystem* Logger = Logger_;
+    TaskData->Task = std::make_unique<std::thread>([this, TaskThread, Data, Logger]() {
+        try {
+            TaskThread(this, Data);
+        } catch (const std::exception& e) {
+            Logger->Log("Managed task " + std::to_string(Data->ID) + " failed with exception: " + e.what(), 8);
+            Data->SetStatus(API::ManagerTaskStatus::GeneralFailure);
+        } catch (...) {
+            Logger->Log("Managed task " + std::to_string(Data->ID) + " failed with an unknown exception", 8);
+            Data->SetStatus(API::ManagerTaskStatus::GeneralFailure);
+        }
+        if (Data->InputSim) Data->InputSim->DecRunningManagedTasksCounter();
+        Data->InputSimRef.reset();
+        Data->ThreadDone = true; // Must stay the last step: after this the task may be expired and freed.
+    });
+
     // Place task data into ManagerTasks
-    ManagerTasks[TaskID].reset(TaskData.release()); // Release task data object pointer into unique pointer in map.
+    ManagerTasks[TaskID] = std::shared_ptr<API::ManagerTaskData>(TaskData.release());
 
     return TaskID;
+}
+
+// Drops finished tasks whose results were delivered a while ago, or that were
+// never asked for. Call with ManTaskMtx held.
+void SimulationRPCInterface::ExpireManagerTasks() {
+    auto Now = std::chrono::steady_clock::now();
+    for (auto it = ManagerTasks.begin(); it != ManagerTasks.end(); ) {
+        API::ManagerTaskData* TaskData = it->second.get();
+        if (TaskData && TaskData->Expired(Now, ManTaskKeepAfterDelivery_, ManTaskKeepUnclaimed_)) {
+            if (TaskData->Task && TaskData->Task->joinable()) {
+                TaskData->Task->join(); // Already done (ThreadDone), so this returns at once.
+            }
+            it = ManagerTasks.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 /**
@@ -182,22 +238,24 @@ std::string SimulationRPCInterface::ManTaskStatus(std::string _JSONRequest) {
     }
 
     // Get Manager Task Data
-    std::lock_guard<std::mutex> lock(ManTaskMtx);
-    auto it = ManagerTasks.find(ManTaskID);
-    if (it == ManagerTasks.end()) {
+    std::shared_ptr<API::ManagerTaskData> TaskData;
+    {
+        std::lock_guard<std::mutex> lock(ManTaskMtx);
+        ExpireManagerTasks();
+        auto it = ManagerTasks.find(ManTaskID);
+        if (it == ManagerTasks.end()) {
+            return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
+        }
+        TaskData = it->second;
+    }
+    if (!TaskData) {
         return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
     }
-    API::ManagerTaskData* taskdata_ptr = it->second.get();
-    if (!taskdata_ptr) {
-        return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
-    }
 
-
-    taskdata_ptr->OutputData["StatusCode"] = int(Handle.GetStatus());
-    taskdata_ptr->IncludeStatusInOutputData();
-
-    // Return Result ID
-    return Handle.ResponseAndStoreRequest(taskdata_ptr->OutputData);
+    // The task thread may be publishing its result right now; StatusResponse
+    // reads it under the task's own lock (and without holding ManTaskMtx, so a
+    // large result being serialized doesn't hold up other tasks).
+    return TaskData->StatusResponse(int(Handle.GetStatus()));
 }
 
 /**
@@ -218,22 +276,27 @@ std::string SimulationRPCInterface::SimulationCreate(std::string _JSONRequest) {
     Logger_->Log("New Sim Has Name " + SimulationName, 3);
 
 
-    // Build New Simulation Object
-    //Simulations_.push_back(std::make_unique<Simulation>(Logger_));
-    size_t idx = Simulations_.append(std::make_unique<Simulation>(Logger_));
-    //Simulation* Sim = Simulations_[Simulations_.size() - 1].get();
-    Simulation* Sim = Simulations_.read(idx);
-    assert(Sim != nullptr);
+    // Build New Simulation Object, fully set up before it is published in Simulations_.
+    auto NewSim = std::make_unique<Simulation>(Logger_);
+    Simulation* Sim = NewSim.get();
     Sim->Name = SimulationName;
     Sim->OwnerUsername = Handle.RequestUsername();
     Util::Storage::EnsureUserRoot(Sim->OwnerUsername);
     Sim->SetRandomSeed(0);
     Sim->CurrentTask = SIMULATION_NONE;
-    Sim->ID = idx;
 
-    // Start Thread
-    //SimulationThreads_.push_back(std::thread(&SimulationEngineThread, Logger_, Sim, RenderPool_, VisualizerPool_, &StopThreads_));
-    SimulationThreads_.append(std::make_unique<std::thread>(&SimulationEngineThread, Logger_, Sim, RenderPool_, VisualizerPool_, &StopThreads_));
+    // The engine thread's index in SimulationThreads_ must equal the Simulation's
+    // ID (DeleteResidentByID joins SimulationThreads_[ID]). Concurrent creates could
+    // interleave the two appends, so both happen under one lock.
+    {
+        std::lock_guard<std::mutex> lock(SimCreateMtx_);
+        size_t idx = Simulations_.size();
+        Sim->ID = idx;
+        Simulations_.append(std::move(NewSim));
+        size_t ThreadIdx = SimulationThreads_.append(std::make_unique<std::thread>(&SimulationEngineThread, Logger_, Sim, RenderPool_, VisualizerPool_, &StopThreads_));
+        assert(ThreadIdx == idx);
+        (void)ThreadIdx;
+    }
 
     // Return Result ID
     return Handle.ResponseWithID("SimulationID", Sim->ID);
@@ -261,74 +324,52 @@ void SimulationRPCInterface::DeleteResidentByIDTask(API::ManagerTaskData & TaskD
         TaskData.SetStatus(API::ManagerTaskStatus::GeneralFailure);
         return;
     }
-    Simulation* SimToDelete = Simulations_.read(SimID);
+    // Hold a reference so the object stays valid throughout, whatever else happens.
+    std::shared_ptr<Simulation> SimRef = Simulations_.get(SimID);
+    Simulation* SimToDelete = SimRef.get();
     if (!SimToDelete) {
         Logger_->Log("Sim "+std::to_string(SimID)+" to delete has already been deleted", 8);
         TaskData.SetStatus(API::ManagerTaskStatus::GeneralFailure);
         return;
     }
 
-    // 2. Signal that the Simulation is being deleted to prevent new requests on the object.
-    SimToDelete->Deleting = true;
+    // 2. The DeleteResidentByID handler has already set Deleting while holding the
+    //    Simulation's request lock, so no request handler can start new work on it.
+    //    Taking the lock once here waits for any handler that got in before that.
+    { std::lock_guard<std::recursive_mutex> Barrier(SimToDelete->RequestMtx); }
 
     // 3. Ensure possible Netmorph thread is inactive or becomes inactivated.
-    if (SimToDelete->NetmorphWorkerThread.get_id() != std::thread::id()) {
+    if (SimToDelete->NetmorphWorkerThread.joinable()) {
         SimToDelete->NetmorphWorkerThread.join(); // Wait for thread to complete
         SimToDelete->NetmorphWorkerThread = std::thread();
     }
 
     // 4. Ensure there are no pending Managed Task threads running.
-    if (SimToDelete->GetRunningManagedTasksCounter()>0) { // Managed tasks may still be running on this simulation
-        int mantaskwaitcount = SimToDelete->GetRunningManagedTasksCounter()*10; // Let's wait up to 10 seconds per managed task that's running
-        while (mantaskwaitcount > 0) {
-            if (SimToDelete->GetRunningManagedTasksCounter()<=0) {
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-        }
-        if (SimToDelete->GetRunningManagedTasksCounter()>0) {
-            Logger_->Log("Sim "+std::to_string(SimID)+" to delete timeout while waiting for managed tasks to complete, not deleted", 8);
-            TaskData.SetStatus(API::ManagerTaskStatus::GeneralFailure);
-            return;
-        }
+    constexpr int MaxManagedTaskWait_s = 600;
+    int Waited_s = 0;
+    while (SimToDelete->GetRunningManagedTasksCounter() > 0 && Waited_s < MaxManagedTaskWait_s) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        Waited_s++;
+    }
+    if (SimToDelete->GetRunningManagedTasksCounter() > 0) {
+        Logger_->Log("Sim "+std::to_string(SimID)+" to delete timeout while waiting for managed tasks to complete, not deleted", 8);
+        SimToDelete->Deleting = false; // Usable again; the client may retry the delete later.
+        TaskData.SetStatus(API::ManagerTaskStatus::GeneralFailure);
+        return;
     }
 
     // 5. Terminate and remove the Simulation Thread.
     SimToDelete->KeepResident = false; // Stop thread for this specific simulation
     std::thread* SimThread = SimulationThreads_.read(SimToDelete->ID);
-    if (SimThread->get_id() != std::thread::id()) {
+    if (SimThread && SimThread->joinable()) {
         SimThread->join(); // Wait to ensure stopped
-        //SimulationThreads_[SimToDelete->ID] = std::thread(); // cleared to default-constructed std:thread (does not execute)
-        SimulationThreads_.remove(SimToDelete->ID);
     }
+    SimulationThreads_.remove(SimToDelete->ID);
 
-    // *** Testing what part of the Simulation object may not be deleting clean
-    // SimToDelete->MasterRandom_.reset();
-    // SimToDelete->Neurons.clear();
-    // SimToDelete->TRecorded_ms.clear();
-    // SimToDelete->TInstruments_ms.clear();
-    // SimToDelete->RecordingElectrodes.clear();
-    // SimToDelete->Regions.clear();
-    // SimToDelete->NeuralCircuits.clear();
-    // SimToDelete->Collection.Clear();
-    // SimToDelete->BSCompartments.clear();
-    // SimToDelete->LIFCCompartments.clear();
-    // SimToDelete->NeuronByCompartment.clear();
-    // SimToDelete->Staples.clear();
-    // SimToDelete->Receptors.clear();
-    // SimToDelete->LIFCReceptors.clear();
-    // SimToDelete->ReceptorDataVec.clear();
-    // SimToDelete->LIFCReceptorDataVec.clear();
-    // SimToDelete->PatchClampDACs.clear();
-    // SimToDelete->PatchClampADCs.clear();
-    // SimToDelete->VSDAData_.reset();
-    // SimToDelete->CaData_.reset();
-    // SimToDelete->VisualizerParams.reset();
-    // SimToDelete->NetmorphParams.reset();
-    // SimToDelete->ClearStoredRequests();
-
-    // 6. Delete the Simulation object and all its associated data.
+    // 6. Delete the Simulation object and all its associated data. The memory is
+    //    freed when SimRef (and any reference a late request still holds) is released.
     Simulations_.remove(SimID);
+    SimRef.reset();
     Logger_->Log("Removed memory resident simulation with ID "+std::to_string(SimID), 3);
 
     TaskData.SetStatus(API::ManagerTaskStatus::Success);
@@ -337,7 +378,6 @@ void SimulationRPCInterface::DeleteResidentByIDTask(API::ManagerTaskData & TaskD
 void DeleteResidentByIDTaskThread(SimulationRPCInterface* _Manager, API::ManagerTaskData* TaskData) {
     if (!TaskData) return;
     _Manager->DeleteResidentByIDTask(*TaskData); // Run the rest back in the Manager for full context.
-    if (TaskData->InputSim) TaskData->InputSim->DecRunningManagedTasksCounter();
 }
 
 /**
@@ -357,10 +397,16 @@ std::string SimulationRPCInterface::DeleteResidentByID(std::string _JSONRequest)
     // Note that this managed request needs to know the Simulation to delete.
     DeleteResidentByIDTaskData->InputInt = Handle.Sim()->ID;
 
+    // Claim the Simulation for deletion while holding its request lock (Handle
+    // holds it): HandlerData then refuses every later request on it, including a
+    // second delete (e.g. a client retry), so only one delete task runs.
+    Handle.Sim()->Deleting = true;
+
     // Add task with fresh task status and get task ID to be returned to requestor
     int TaskID = AddManagerTask(DeleteResidentByIDTaskData, DeleteResidentByIDTaskThread);
     if (TaskID<0) {
-        Logger_->Log("Unable to launch GetResourceStatus Task", 8);
+        Handle.Sim()->Deleting = false;
+        Logger_->Log("Unable to launch DeleteResidentByID Task", 8);
         return Handle.ErrResponse(API::BGStatusCode::BGStatusGeneralFailure);
     }
 
@@ -406,14 +452,14 @@ void SimulationRPCInterface::GetResourceStatusTask(API::ManagerTaskData & TaskDa
     }
 #endif
 
-    TaskData.OutputData["RAMfree"] = totalRAMfree;
-    TaskData.SetStatus(API::ManagerTaskStatus::Success);
+    nlohmann::json Output;
+    Output["RAMfree"] = totalRAMfree;
+    TaskData.Finish(std::move(Output), API::ManagerTaskStatus::Success);
 }
 
 void GetResourceStatusTaskThread(SimulationRPCInterface* _Manager, API::ManagerTaskData* TaskData) {
     if (!TaskData) return;
     _Manager->GetResourceStatusTask(*TaskData); // Run the rest back in the Manager for full context.
-    if (TaskData->InputSim) TaskData->InputSim->DecRunningManagedTasksCounter();
 }
 
 /**
@@ -670,16 +716,16 @@ std::string SimulationRPCInterface::SimulationGetSpikeTimes(std::string _JSONReq
 // The function that handles the request.
 void SimulationRPCInterface::SimulationGetRecordingTask(API::ManagerTaskData & TaskData) {
 
-    TaskData.OutputData["Recording"] = TaskData.InputSim->GetRecordingJSON(); //TaskData.InputSim->RecordingBlob;
+    nlohmann::json Output;
+    Output["Recording"] = TaskData.InputSim->GetRecordingJSON(); //TaskData.InputSim->RecordingBlob;
 
-    TaskData.SetStatus(API::ManagerTaskStatus::Success); // Signal task done
+    TaskData.Finish(std::move(Output), API::ManagerTaskStatus::Success); // Signal task done
 }
 
 // The threadable function that calls the task handler above.
 void SimulationGetRecordingTaskThread(SimulationRPCInterface* _Manager, API::ManagerTaskData* TaskData) {
     if (!TaskData) return;
     _Manager->SimulationGetRecordingTask(*TaskData); // Run the rest back in the Manager for full context.
-    if (TaskData->InputSim) TaskData->InputSim->DecRunningManagedTasksCounter();
 }
 
 /**
@@ -810,20 +856,28 @@ void SimulationRPCInterface::SimLoadingTask(API::ManagerTaskData& TaskData) {
     // *** Not sure if we should prepend with "std::string loadresponse = " to keep the full
     //     record of the loading requests in the task output JSON.
 
-    // Build New Simulation Object
-    //Simulations_.push_back(std::make_unique<Simulation>(Logger_));
-    size_t idx = Simulations_.append(std::make_unique<Simulation>(Logger_));
-    //Simulation* Sim = Simulations_[Simulations_.size() - 1].get();
-    Simulation* Sim = Simulations_.read(idx);
-    assert(Sim != nullptr);
+    // Build New Simulation Object, fully set up before it is published in Simulations_.
+    auto NewSim = std::make_unique<Simulation>(Logger_);
+    Simulation* Sim = NewSim.get();
     Sim->Name = "Loaded Simulation";
     Sim->CurrentTask = SIMULATION_NONE;
-    Sim->ID = idx;
     Sim->SetRandomSeed(0);
+    // Owned by whoever asked for the load (requests no longer re-assign owners).
+    if (!TaskData.RequestUsername.empty()) {
+        Sim->OwnerUsername = TaskData.RequestUsername;
+        Util::Storage::EnsureUserRoot(Sim->OwnerUsername);
+    }
 
-    // Start Thread
-    //SimulationThreads_.push_back(std::thread(&SimulationEngineThread, Logger_, Sim, RenderPool_, VisualizerPool_, &StopThreads_));
-    SimulationThreads_.append(std::make_unique<std::thread>(&SimulationEngineThread, Logger_, Sim, RenderPool_, VisualizerPool_, &StopThreads_));
+    // Same index pairing as in SimulationCreate.
+    {
+        std::lock_guard<std::mutex> lock(SimCreateMtx_);
+        size_t idx = Simulations_.size();
+        Sim->ID = idx;
+        Simulations_.append(std::move(NewSim));
+        size_t ThreadIdx = SimulationThreads_.append(std::make_unique<std::thread>(&SimulationEngineThread, Logger_, Sim, RenderPool_, VisualizerPool_, &StopThreads_));
+        assert(ThreadIdx == idx);
+        (void)ThreadIdx;
+    }
 
 
     // Get New SimID
@@ -831,15 +885,15 @@ void SimulationRPCInterface::SimLoadingTask(API::ManagerTaskData& TaskData) {
     TaskData.ReplaceSimulationID = NewSimID;
 
     RPCManager_->NESRequest(TaskData.InputData, NewSimID);
-    TaskData.OutputData["SimulationID"] = TaskData.ReplaceSimulationID;
-    TaskData.SetStatus(API::ManagerTaskStatus::Success);
+    nlohmann::json Output;
+    Output["SimulationID"] = TaskData.ReplaceSimulationID;
+    TaskData.Finish(std::move(Output), API::ManagerTaskStatus::Success);
     Logger_->Log("Loading Simulation " + std::to_string(TaskData.ReplaceSimulationID) + " Completed", 2);
 }
 
 void SimLoadingTaskThread(SimulationRPCInterface* _Manager, API::ManagerTaskData* TaskData) {
     if (!TaskData) return;
     _Manager->SimLoadingTask(*TaskData); // Run the rest back in the Manager for full context.
-    if (TaskData->InputSim) TaskData->InputSim->DecRunningManagedTasksCounter();
 }
 
 /**
@@ -879,6 +933,8 @@ std::string SimulationRPCInterface::SimulationLoad(std::string _JSONRequest) {
         return Handle.ErrResponse(API::BGStatusCode::BGStatusGeneralFailure);
     }
 
+    LoadTaskData->RequestUsername = Handle.RequestUsername();
+
     // Add task with fresh task status and get task ID to be returned to requestor
     int TaskID = AddManagerTask(LoadTaskData, SimLoadingTaskThread);
     if (TaskID<0) {
@@ -910,7 +966,6 @@ void SimulationRPCInterface::SimulationSaveModelTask(API::ManagerTaskData & Task
 void SimulationSaveModelTaskThread(SimulationRPCInterface* _Manager, API::ManagerTaskData* TaskData) {
     if (!TaskData) return;
     _Manager->SimulationSaveModelTask(*TaskData); // Run the rest back in the Manager for full context.
-    if (TaskData->InputSim) TaskData->InputSim->DecRunningManagedTasksCounter();
 }
 
 /**
@@ -968,7 +1023,6 @@ void SimulationRPCInterface::SimulationLoadModelTask(API::ManagerTaskData & Task
 void SimulationLoadModelTaskThread(SimulationRPCInterface* _Manager, API::ManagerTaskData* TaskData) {
     if (!TaskData) return;
     _Manager->SimulationLoadModelTask(*TaskData); // Run the rest back in the Manager for full context.
-    if (TaskData->InputSim) TaskData->InputSim->DecRunningManagedTasksCounter();
 }
 
 /**
@@ -1366,16 +1420,13 @@ std::string SimulationRPCInterface::GetSomaPositions(std::string _JSONRequest) {
 // The function that handles the request.
 void SimulationRPCInterface::GetConnectomeTask(API::ManagerTaskData & TaskData) {
 
-    TaskData.OutputData = TaskData.InputSim->GetConnectomeJSON();
-
-    TaskData.SetStatus(API::ManagerTaskStatus::Success); // Signal task done
+    TaskData.Finish(TaskData.InputSim->GetConnectomeJSON(), API::ManagerTaskStatus::Success); // Signal task done
 }
 
 // The threadable function that calls the task handler above.
 void GetConnectomeTaskThread(SimulationRPCInterface* _Manager, API::ManagerTaskData* TaskData) {
     if (!TaskData) return;
     _Manager->GetConnectomeTask(*TaskData); // Run the rest back in the Manager for full context.
-    if (TaskData->InputSim) TaskData->InputSim->DecRunningManagedTasksCounter();
 }
 
 // The API request handling function that needs to return quickly.
@@ -1404,16 +1455,13 @@ std::string SimulationRPCInterface::GetConnectome(std::string _JSONRequest) {
 // The function that handles the request.
 void SimulationRPCInterface::GetAbstractConnectomeTask(API::ManagerTaskData & TaskData) {
 
-    TaskData.OutputData = TaskData.InputSim->GetAbstractConnectomeJSON(TaskData.InputFlags[0], TaskData.InputFlags[1]);
-
-    TaskData.SetStatus(API::ManagerTaskStatus::Success); // Signal task done
+    TaskData.Finish(TaskData.InputSim->GetAbstractConnectomeJSON(TaskData.InputFlags[0], TaskData.InputFlags[1]), API::ManagerTaskStatus::Success); // Signal task done
 }
 
 // The threadable function that calls the task handler above.
 void GetAbstractConnectomeTaskThread(SimulationRPCInterface* _Manager, API::ManagerTaskData* TaskData) {
     if (!TaskData) return;
     _Manager->GetAbstractConnectomeTask(*TaskData); // Run the rest back in the Manager for full context.
-    if (TaskData->InputSim) TaskData->InputSim->DecRunningManagedTasksCounter();
 }
 
 // The API request handling function that needs to return quickly.
@@ -1474,8 +1522,8 @@ void SimulationRPCInterface::SomethingTask(API::ManagerTaskData & TaskData) {
 
     // --> Use "Input" variables in TaskData if you need data.
 
-    // --> Add to TaskData.OutputData to deliver output data, e.g.
-    //     TaskData.OutputData["something"] = value.
+    // --> Build output data in a local nlohmann::json and publish it with the
+    //     final status in one step: TaskData.Finish(std::move(Output), Success).
 
     // --> If there are outcomes that can be an error, incomplete, or undoable
     //     then use TaskData.SetStatus(API::ManagerTaskStatus::GeneralFailure);
@@ -1489,7 +1537,6 @@ void SimulationRPCInterface::SomethingTask(API::ManagerTaskData & TaskData) {
 void SomethingTaskThread(SimulationRPCInterface* _Manager, API::ManagerTaskData* TaskData) {
     if (!TaskData) return;
     _Manager->SomethingTask(*TaskData); // Run the rest back in the Manager for full context.
-    if (TaskData->InputSim) TaskData->InputSim->DecRunningManagedTasksCounter();
 }
 
 // The API request handling function that needs to return quickly.

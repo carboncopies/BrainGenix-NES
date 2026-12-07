@@ -48,6 +48,17 @@ RPCManager::RPCManager(Config::Config* _Config, BG::Common::Logger::LoggingSyste
     AddRoute("GetAPIManifest", _Logger, [this](){ return GetManifestJSON(); });
     
 
+    // The server is started by Start(), once every interface has registered its
+    // routes: worker threads read the route tables, which must not change while
+    // requests are being handled.
+}
+
+void RPCManager::Start() {
+    if (Started_) {
+        return;
+    }
+    Started_ = true;
+
     int ThreadCount = std::thread::hardware_concurrency();
 
     // Reduced threaidng mode for debugging
@@ -55,9 +66,11 @@ RPCManager::RPCManager(Config::Config* _Config, BG::Common::Logger::LoggingSyste
         ThreadCount = 1;
     #endif
 
+    // Without this, rpclib rethrows any exception from a handler on its worker
+    // thread, which terminates NES. With it, the caller gets an RPC error reply.
+    RPCServer_->suppress_exceptions(true);
 
-
-    _Logger->Log("Starting RPC Server With '" + std::to_string(ThreadCount) + "' Threads", 5);
+    Logger_->Log("Starting RPC Server With '" + std::to_string(ThreadCount) + "' Threads", 5);
     
     // Start the RPC server asynchronously with the specified thread count
     RPCServer_->async_run(ThreadCount);
@@ -176,10 +189,23 @@ std::string RPCManager::NESRequest(std::string _JSONRequest, int _SimulationIDOv
         nlohmann::json ReqResponseJSON;
         //std::string Response;
 
+        // Each request is handled inside a try block: an exception (malformed
+        // request, failure in a handler) fails that request, not the server,
+        // and the other requests in the array are still handled.
+        try {
+
+        if (!req.is_object()) {
+            Logger_->Log("Bad format. Each request must be an object.", 7);
+            ReqResponseJSON["ReqID"] = ReqID;
+            ReqResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusInvalidParametersPassed);
+            ResponseJSON.push_back(ReqResponseJSON);
+            continue;
+        }
+
         // Get the mandatory components of a request:
         for (const auto& [req_key, req_value]: req.items()) {
             if (req_key == "ReqID") {
-                ReqID = req_value.template get<int>();
+                ReqID = req_value.is_number_integer() ? req_value.template get<int>() : -1;
             //} else if (req_key == "SimID") {
             //    SimulationID = req_value.template get<int>();
             } else {
@@ -221,6 +247,18 @@ std::string RPCManager::NESRequest(std::string _JSONRequest, int _SimulationIDOv
             }
         }
 
+        } catch (const std::exception& e) {
+            Logger_->Log("Error handling request " + ReqFunc + ": " + e.what(), 8);
+            ReqResponseJSON = nlohmann::json::object();
+            ReqResponseJSON["ReqID"] = ReqID;
+            ReqResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusGeneralFailure);
+        } catch (...) {
+            Logger_->Log("Error handling request " + ReqFunc + ": unknown exception", 8);
+            ReqResponseJSON = nlohmann::json::object();
+            ReqResponseJSON["ReqID"] = ReqID;
+            ReqResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusGeneralFailure);
+        }
+
         // }
         ResponseJSON.push_back(ReqResponseJSON);
 
@@ -242,9 +280,15 @@ std::string RPCManager::NESRequest(std::string _JSONRequest, int _SimulationIDOv
 
 std::string RPCManager::SetupCallback(std::string _JSONRequest) {
 
-    nlohmann::json Params = nlohmann::json::parse(_JSONRequest);
-    std::string Host = Params["CallbackHost"];
-    int Port = Params["CallbackPort"];
+    nlohmann::json Params = nlohmann::json::parse(_JSONRequest, nullptr, false);
+    if (Params.is_discarded() || !Params.is_object()
+        || !Params.contains("CallbackHost") || !Params["CallbackHost"].is_string()
+        || !Params.contains("CallbackPort") || !Params["CallbackPort"].is_number_integer()) {
+        Logger_->Log("SetCallback: request needs string CallbackHost and integer CallbackPort", 7);
+        return "{\"StatusCode\": " + std::to_string(int(API::BGStatusCode::BGStatusInvalidParametersPassed)) + "}";
+    }
+    std::string Host = Params["CallbackHost"].get<std::string>();
+    int Port = Params["CallbackPort"].get<int>();
 
     APIClient_->SetHostPort(Host, Port);
     APIClient_->SetTimeout(2500);

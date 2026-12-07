@@ -33,6 +33,10 @@ void SimulationEngineThread(BG::Common::Logger::LoggingSystem* _Logger, Simulati
             _Logger->Log("Simulation Work Requested, Identifiying Task", 2);
             _Sim->IsProcessing = true;
 
+            // An exception escaping this thread would terminate NES: a failed
+            // task is logged and the simulation is marked idle again instead.
+            try {
+
             if (_Sim->CurrentTask == SIMULATION_RESET) {
                 _Logger->Log("Worker Performing Simulation Reset For Simulation " + std::to_string(_Sim->ID), 4);
                 SE.Reset(_Sim);
@@ -79,6 +83,17 @@ void SimulationEngineThread(BG::Common::Logger::LoggingSystem* _Logger, Simulati
                 _Sim->WorkRequested = false;
             } else {
                 _Logger->Log("Unknown Simulation Work Task Enum, Did You Add Something And Forget To Put It Into The EngineController.cpp?", 10);
+            }
+            } catch (const std::exception& e) {
+                _Logger->Log("Simulation " + std::to_string(_Sim->ID) + " task failed with exception: " + e.what(), 8);
+                _Sim->IsRendering = false;
+                _Sim->CurrentTask = SIMULATION_NONE;
+                _Sim->WorkRequested = false;
+            } catch (...) {
+                _Logger->Log("Simulation " + std::to_string(_Sim->ID) + " task failed with an unknown exception", 8);
+                _Sim->IsRendering = false;
+                _Sim->CurrentTask = SIMULATION_NONE;
+                _Sim->WorkRequested = false;
             }
 
             _Sim->IsProcessing = false;

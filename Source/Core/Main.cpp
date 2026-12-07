@@ -40,6 +40,9 @@ int main(int NumArguments, char** ArgumentValues) {
     BG::NES::Simulator::VSDA::VSDARPCInterface VSDARPCInterface(&Logger, &APIManager, SimulationRPCInterface.GetSimulationVectorPtr());
     BG::NES::Simulator::NetmorphRPCInterface   NetmorphRPCInterface(&Logger, SimulationRPCInterface.GetSimulationVectorPtr(), &APIManager);
 
+    // All routes are registered: start serving requests.
+    APIManager.Start();
+
     // Print ASCII BrainGenix Logo To Console
     BG::NES::Util::LogLogo(&Logger);
 

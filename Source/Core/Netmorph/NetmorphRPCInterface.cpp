@@ -63,6 +63,13 @@ std::string NetmorphRPCInterface::NetmorphSetModelfile(std::string _JSONRequest)
         return Handle.ErrResponse();
     }
 
+    // A running Netmorph thread reads ModelContent; don't change it under it.
+    NetmorphState State = Handle.Sim()->NetmorphParams->State;
+    if (State == Netmorph_REQUESTED || State == Netmorph_WORKING) {
+        Logger_->Log("Netmorph/SetModelfile refused: a Netmorph run is in progress on this simulation", 7);
+        return Handle.ErrResponse(API::BGStatusCode::BGStatusSimulationBusy);
+    }
+
     // Now Populate Modelfile
     Handle.Sim()->NetmorphParams->ModelContent = ModelFileString;
 
@@ -83,26 +90,39 @@ std::string NetmorphRPCInterface::NetmorphStartSimulation(std::string _JSONReque
         return Handle.ErrResponse();
     }
 
-    std::string NeuronClass;
-    if ((!Handle.GetParString("ModelContent", Handle.Sim()->NetmorphParams->ModelContent))
+    std::string ModelContent, NeuronClass;
+    if ((!Handle.GetParString("ModelContent", ModelContent))
         || (!Handle.GetParString("NeuronClass", NeuronClass))) {
         return Handle.ErrResponse();
     }
 
+    // Only one Netmorph run per simulation at a time. A run in progress holds
+    // references to ModelContent and OutputDirectory, and overwriting the
+    // joinable worker thread below would terminate NES, so refuse before
+    // changing anything. (Requests on one simulation are serialized by
+    // HandlerData, so this check-then-set does not race another request.)
+    NetmorphParameters* Params = Handle.Sim()->NetmorphParams.get();
+    NetmorphState PrevState = Params->State;
+    if (PrevState == Netmorph_REQUESTED || PrevState == Netmorph_WORKING) {
+        Logger_->Log("Netmorph/StartSimulation refused: a Netmorph run is already in progress on this simulation", 7);
+        nlohmann::json ResponseJSON;
+        ResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusSimulationBusy);
+        ResponseJSON["NetmorphStatus"] = 3; // Already running (the code the old version reported)
+        return Handle.ResponseAndStoreRequest(ResponseJSON);
+    }
+    // A previous run has finished (State DONE); collect its thread before starting another.
+    if (Handle.Sim()->NetmorphWorkerThread.joinable()) {
+        Handle.Sim()->NetmorphWorkerThread.join();
+    }
+
+    Params->ModelContent = std::move(ModelContent);
     if (NeuronClass == "LIFC") {
         Handle.Sim()->SimNeuronClass = LIFCNEURONS;
     } else {
         Handle.Sim()->SimNeuronClass = SCNEURONS;
     }
 
-    // Now Populate Modelfile
     int Status = 0;
-    if (Handle.Sim()->NetmorphParams->State != Netmorph_WORKING && Handle.Sim()->NetmorphParams->State != Netmorph_REQUESTED) {
-        Handle.Sim()->NetmorphParams->State = Netmorph_REQUESTED;
-        Handle.Sim()->NetmorphParams->Progress_percent = 0;
-    } else {
-        Status = 3; // Something is broken
-    }
 
     // Create a unique output directory for this Netmorph run under the owner's shared root.
     uuids::uuid const ThisID = uuids::uuid_system_generator{}();
@@ -111,9 +131,12 @@ std::string NetmorphRPCInterface::NetmorphStartSimulation(std::string _JSONReque
     std::string NetmorphOutputPath = Util::Storage::CreateDirectories(
         Handle.Sim()->OwnerUsername, "NetmorphOutput/" + UUID + "/", err);
     if (NetmorphOutputPath.empty()) {
-        return Handle.ErrResponse();
+        Logger_->Log("Netmorph/StartSimulation: unable to create output directory: " + err.message(), 8);
+        return Handle.ErrResponse(API::BGStatusCode::BGStatusGeneralFailure);
     }
-    Handle.Sim()->NetmorphParams->OutputDirectory = NetmorphOutputPath;
+    Params->OutputDirectory = NetmorphOutputPath;
+    Params->Progress_percent = 0;
+    Params->State = Netmorph_REQUESTED;
 
     // Start Worker Thread
     Handle.Sim()->NetmorphParams->Sim = Handle.Sim();
@@ -205,6 +228,11 @@ std::string NetmorphRPCInterface::NetmorphGetFile(std::string _JSONRequest) {
         return Handle.ErrResponse();
     }
 
+    // Result is complete only once the run is DONE, and Result.net is null if it failed.
+    if (Handle.Sim()->NetmorphParams->State != Netmorph_DONE || !Handle.Sim()->NetmorphParams->Result.net) {
+        Logger_->Log("Netmorph/GetFile: no finished Netmorph run on this simulation", 6);
+        return Handle.ErrResponse(API::BGStatusInvalidParametersPassed);
+    }
     std::string NetmorphOutputDirectory(Handle.Sim()->NetmorphParams->Result.net->get_outputdirectory().chars());
     std::string FilePath(NetmorphOutputDirectory+FileID);
 

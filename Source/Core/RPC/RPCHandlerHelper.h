@@ -13,6 +13,7 @@
 // Standard Libraries (BG convention: use <> instead of "")
 #include <iostream>
 #include <memory>
+#include <mutex>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
 
@@ -52,6 +53,12 @@ protected:
 
     int SimulationID = -1;
     Simulator::Simulation* ThisSimulation = nullptr;
+    // Keeps the Simulation alive while this request is handled, even if it is
+    // removed meanwhile. Declared before SimLock_ so the lock is released first.
+    std::shared_ptr<Simulator::Simulation> SimRef_;
+    // Holds the Simulation's RequestMtx for the lifetime of this object, i.e.
+    // for the whole handler: handlers on one Simulation run one at a time.
+    std::unique_lock<std::recursive_mutex> SimLock_;
     std::string RequestUsername_ = "anonymous";
 
 public:
@@ -94,6 +101,10 @@ public:
     //bool CheckCompatibility(Simulator::SimulationNeuronClass _NewObjectCategory);
 
     void ResetThisSimulation() { ThisSimulation = nullptr; }
+
+    /** Releases the Simulation's request lock early, e.g. before a handler waits on something slow. Sim() stays valid. */
+    void ReleaseSimLock() { if (SimLock_.owns_lock()) SimLock_.unlock(); }
+
 
     bool FindPar(const std::string& ParName, nlohmann::json::iterator& Iterator, nlohmann::json& _JSON, bool _Optional = false);
     bool FindPar(const std::string& ParName, nlohmann::json::iterator& Iterator, bool _Optional = false);

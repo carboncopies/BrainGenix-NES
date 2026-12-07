@@ -4,6 +4,34 @@ This document outlines the standard that is used to define the NES POST API.
 
 We use JSON requests, so the route and example requests are listed below:
 
+### Server behavior that clients may notice
+
+- **Errors instead of crashes.** A malformed request (invalid JSON, wrong
+  parameter types, unknown route) gets an error status code; an exception in a
+  handler fails only that request. Within one `NES` request array, each
+  request is answered separately.
+- **One request at a time per simulation.** Requests on the same simulation
+  are handled one after another; requests on different simulations still run
+  in parallel.
+- **Managed task results expire.** A task's result (e.g. from
+  `Simulation/GetConnectome`) stays available through `ManTaskStatus` for 120 s
+  after its final status was first delivered, or 1 hour after the task finished
+  if nobody asked for it. After that, `ManTaskStatus` reports invalid parameters.
+- **Deleting.** After `Simulation/DeleteResidentByID` is accepted, further
+  requests on that simulation are refused, including a second delete. If the
+  delete task cannot complete (its managed tasks still run after 10 minutes),
+  it reports failure and the simulation can be used, or deleted, again.
+- **Netmorph runs.** `Netmorph/StartSimulation` and `Netmorph/SetModelfile` on
+  a simulation whose Netmorph run is still in progress are refused with status
+  `BGStatusSimulationBusy` (`NetmorphStatus` 3). A new run may be started after
+  the previous one finished.
+- **Owner.** A simulation belongs to the API user who created (or loaded) it;
+  later requests from another user don't change its owner. Its output files are
+  written under that owner's storage folder.
+- **Saved request history.** Requests to routes named `.../Get...` only read
+  state and are not stored in a simulation's request history (used by
+  `Simulation/Save`).
+
 
 ### Simulation - Create
  - Name: `Simulation/Create`  

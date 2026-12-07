@@ -58,6 +58,7 @@ private:
 
     std::map<std::string, std::function<std::string(std::string _JSONRequest)>> RequestHandlers_;
     std::vector<std::string> RouteNames_; // all sub route names for checksum computation
+    bool Started_ = false; // Set by Start()
 
     long BgRequestID = 0; // The next ID to use for a background request.
     std::map<long, nlohmann::json*> BgStatusResultMap;
@@ -85,6 +86,9 @@ public:
      * @param _Logger
      */
     RPCManager(Config::Config* _Config, BG::Common::Logger::LoggingSystem* _Logger);
+
+    /** Starts serving requests. Call once, after all interfaces have added their routes. */
+    void Start();
 
 
     /**
