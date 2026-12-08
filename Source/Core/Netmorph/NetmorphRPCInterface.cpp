@@ -20,6 +20,7 @@
 
 #include <Netmorph/NetmorphManagerThread.h>
 #include <Util/StoragePaths.h>
+#include <Util/Blender.h>
 
 
 namespace BG {
@@ -260,6 +261,18 @@ std::string NetmorphRPCInterface::NetmorphStartSimulation(std::string _JSONReque
         return Handle.ErrResponse();
     }
 
+    // .blend output needs this server's own Blender; refuse early, with the
+    // setup steps, if there is none. (The model's blender_exec_path is never used.)
+    std::string BlenderWhy;
+    std::string BlenderPath = Util::Blender::Find(BlenderWhy);
+    if (BlenderPath.empty() && Util::Blender::ModelRequestsBlend(ModelContent)) {
+        Logger_->Log("Netmorph/StartSimulation refused: " + BlenderWhy, 7);
+        nlohmann::json ResponseJSON;
+        ResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusInvalidParametersPassed);
+        ResponseJSON["Error"] = "Refused: " + BlenderWhy;
+        return Handle.ResponseAndStoreRequest(ResponseJSON, false);
+    }
+
     // Only one Netmorph run per simulation at a time. A run in progress holds
     // references to ModelContent and OutputDirectory, and overwriting the
     // joinable worker thread below would terminate NES, so refuse before
@@ -299,6 +312,7 @@ std::string NetmorphRPCInterface::NetmorphStartSimulation(std::string _JSONReque
         return Handle.ErrResponse(API::BGStatusCode::BGStatusGeneralFailure);
     }
     Params->OutputDirectory = NetmorphOutputPath;
+    Params->BlenderExecPath = BlenderPath;
     Params->Progress_percent = 0;
     {
         std::lock_guard<std::mutex> Lock(ActiveOutputsMtx_);

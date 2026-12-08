@@ -69,6 +69,7 @@ struct NetmorphParameters {
     std::string ModelContent; /**String containing the Netmorph model.*/
 
     std::string OutputDirectory; /**A unique output directory. */
+    std::string BlenderExecPath; /**The Blender NES chose for this run ("" = none): never the model's own blender_exec_path. */
 
     int Progress_percent; /**Netmorph status percent*/
 

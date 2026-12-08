@@ -495,6 +495,10 @@ def main():
 
     with open(args.model) as f:
         args.model_content = f.read()
+    if args.model == DEFAULT_MODEL:
+        # The example asks for .blend output, which a NES without Blender refuses
+        # (see Docs/Blender.md); these tests don't need it.
+        args.model_content += "\noutattr_make_full_blend=false;\n"
 
     nes = NES(args.host, args.port)
     if not nes.alive():

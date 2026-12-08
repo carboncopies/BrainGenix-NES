@@ -1,5 +1,7 @@
 #include <Config/ConfigFileParser.h>
 
+#include <filesystem>
+
 
 namespace BG {
 namespace NES {
@@ -23,6 +25,9 @@ ConfigFileParser::ConfigFileParser(Config &_Config) {
 
             Config = YAML::LoadFile(_Config.ConfigFilePaths[i]);
             HasConfigFile = true;
+            std::error_code Ec;
+            std::filesystem::path Abs = std::filesystem::absolute(_Config.ConfigFilePaths[i], Ec);
+            _Config.ConfigFileUsed = Ec ? _Config.ConfigFilePaths[i] : Abs.string();
             break;
 
         } catch(const YAML::BadFile& e) {

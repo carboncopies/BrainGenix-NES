@@ -1,5 +1,6 @@
 #include <Main.h>
 #include <Util/StoragePaths.h>
+#include <Util/Blender.h>
 
 
 /**
@@ -19,11 +20,18 @@ int main(int NumArguments, char** ArgumentValues) {
     BG::NES::Config::Manager ConfigManager(NumArguments, ArgumentValues);
     BG::NES::Config::Config& SystemConfiguration = ConfigManager.GetConfig();
     BG::NES::Util::Storage::SetOutputBasePath(SystemConfiguration.OutputBasePath);
+    BG::NES::Util::Blender::SetConfigFile(SystemConfiguration.ConfigFileUsed);
 
     // Setup Logging System
     BG::Common::Logger::LoggingSystem Logger;
     Logger.SetKeepVectorLogs(false);
     Logger.Log("NES output base path: " + BG::NES::Util::Storage::GetOutputBasePath(), 5);
+    {
+        std::string Why;
+        std::string BlenderPath = BG::NES::Util::Blender::Find(Why);
+        Logger.Log(BlenderPath.empty() ? "Netmorph .blend output: unavailable, " + Why
+                                       : "Netmorph .blend output uses Blender at " + BlenderPath, 5);
+    }
 
     // Setup API Server
     BG::NES::API::RPCManager APIManager(&SystemConfiguration, &Logger);

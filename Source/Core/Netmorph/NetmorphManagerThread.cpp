@@ -936,9 +936,13 @@ bool BuildLIFCFromNetmorphNetwork(NetmorphParameters& _Params) {
 }
 // ---
 
-Netmorph NetmorphRun(int* _StatusPercent, const std::string& _Modelfile, Netmorph2NESLogging* _embedlog, const std::string& _OverrideOutputDir) {
+Netmorph NetmorphRun(int* _StatusPercent, const std::string& _Modelfile, Netmorph2NESLogging* _embedlog, const std::string& _OverrideOutputDir, const std::string& _BlenderExecPath) {
 
   Netmorph res(_embedlog, _StatusPercent);
+  // The model text comes from a client: it may not read server files
+  // (include=) or choose the program run for .blend output (blender_exec_path).
+  res.embedder_restricts_model = true;
+  res.embedder_blender_exec_path = _BlenderExecPath;
   res.embedded_run(_Modelfile, _OverrideOutputDir);
 
   return res;
@@ -953,7 +957,7 @@ int ExecuteNetmorphOperation(BG::Common::Logger::LoggingSystem* _Logger, Netmorp
     // NES, so a failure is logged and reported as a failed run instead.
     try {
         _Logger->Log("Starting Netmorph Simulation", 5);
-        _Params->Result = NetmorphRun(&_Params->Progress_percent, _Params->ModelContent, _embedlog.release(), _Params->OutputDirectory);
+        _Params->Result = NetmorphRun(&_Params->Progress_percent, _Params->ModelContent, _embedlog.release(), _Params->OutputDirectory, _Params->BlenderExecPath);
 
         _Logger->Log("Netmorph Simulation Finished", 5);
 
