@@ -26,6 +26,9 @@
 
 namespace BG {
 namespace NES {
+namespace Simulator {
+class NetmorphRPCInterface;
+}
 namespace Management {
 
 class ManagementRPCInterface {
@@ -33,6 +36,7 @@ public:
     ManagementRPCInterface(BG::Common::Logger::LoggingSystem* _Logger,
                            Config::Config* _Config,
                            ConcurrentUniquePtrRegistry<Simulator::Simulation>* _Simulations,
+                           Simulator::NetmorphRPCInterface* _Netmorph,
                            API::RPCManager* _RPCManager);
 
     /** Who runs this NES process, where, since when, and what it is holding in memory. */
@@ -45,6 +49,7 @@ private:
     BG::Common::Logger::LoggingSystem* Logger_;
     Config::Config* Config_;
     ConcurrentUniquePtrRegistry<Simulator::Simulation>* Simulations_;
+    Simulator::NetmorphRPCInterface* Netmorph_; // to tell whether a Netmorph output is still being written
     std::chrono::system_clock::time_point StartedAt_;
 };
 

@@ -61,10 +61,12 @@ private:
     std::map<std::string, std::weak_ptr<Simulation>> ActiveOutputs_;
 
     void TrackActiveOutput(const std::string& _OutputID, const std::shared_ptr<Simulation>& _Sim);
-    bool OutputInProgress(const std::string& _OutputID);
 
 
 public:
+
+    /** True while a Netmorph run started by this NES process is still writing to output _OutputID. */
+    bool OutputInProgress(const std::string& _OutputID);
 
     /**
      * @brief Construct a new Manager object

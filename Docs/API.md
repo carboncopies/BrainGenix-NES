@@ -1032,3 +1032,44 @@ Returns part of a file from a stored Netmorph output directory. Fetch a large fi
 
 Todo: Add other routes here.
 
+
+### Manage - ServerInfo
+Who runs this NES process, where and since when, its memory and load, and the simulations it holds in memory with their owners. Used by BrainGenix Manager to tell several running servers apart. Needs no simulation.
+ - Name: `Manage/ServerInfo`
+ - Query: `{}`
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE,
+        Service: "NES", Hostname: str, BindHost: str, Port: int, PID: int, InstanceID: str,
+        ProcessOwner: str, StartedAt: int, Uptime_s: int, Version: str, APIVersion: str,
+        OutputBasePath: str, CPUCount: int, RAMTotal: int, RAMFree: int, LoadAverage: list<float>,
+        Simulations: list<{ID: int, Name: str, Owner: str, T_ms: float, IsProcessing: bool, IsRendering: bool, KeepResident: bool}>,
+        ActiveSimulations: int
+    ]
+```
+`ProcessOwner` is the OS account running NES. `StartedAt` is in seconds since 1970.
+
+### Manage - ListExperiments
+Lists what is stored under the output base path, for all users or for the one named in `Owner` (stored data is readable by all users). There is one entry per item in `SavedSimulations`, `Models`, `NeuroglancerDatasets`, `Renders`, `Meshes` and `NetmorphOutput`. Anything else directly under a user's root is one entry with `Category` `Other`. Symlinks are skipped.
+ - Name: `Manage/ListExperiments`
+ - Query:
+```json
+    [
+        Owner: `str` (optional, default: all users)
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE,
+        OutputBasePath: str,
+        Owners: list<str>,
+        Experiments: list<{Owner: str, Category: str, Name: str, Path: str, IsDirectory: bool,
+                           SizeBytes: int, FileCount: int, Modified: int, SizeIsPartial: bool (only if true),
+                           Children: list<str> (directories: up to 50 names),
+                           InProgress: bool (NetmorphOutput only)}>,
+        Truncated: bool
+    ]
+```
+To stay fast, counting stops at 200,000 files per entry (`SizeIsPartial`) and 2,000,000 per request, and at most 20,000 entries are listed (`Truncated`). `InProgress` means as in `Netmorph/ListOutputs`.

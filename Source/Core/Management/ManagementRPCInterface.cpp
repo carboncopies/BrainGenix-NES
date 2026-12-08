@@ -1,4 +1,5 @@
 #include <Management/ManagementRPCInterface.h>
+#include <Netmorph/NetmorphRPCInterface.h>
 
 #include <Util/StoragePaths.h>
 #include <Version.h>
@@ -38,8 +39,16 @@ constexpr size_t kMaxFilesPerRequest = 2000000;
 constexpr size_t kMaxItems = 20000;
 constexpr size_t kMaxChildren = 50;
 
-// Folders NES itself creates under each user root.
-const std::set<std::string> kKnownCategories = {"SavedSimulations", "Models", "NeuroglancerDatasets", "Renders", "Meshes"};
+// Folders NES itself creates under each user root. Anything else there (for
+// example backups such as "NeuroglancerDatasets.pre-fix2") is listed as one
+// "Other" item.
+const std::set<std::string> kKnownCategories = {"SavedSimulations", "Models", "NeuroglancerDatasets", "Renders", "Meshes", "NetmorphOutput"};
+
+// Like the storage routes, follow no symlinks: a link could point outside the output root.
+bool IsSymlink(const fs::directory_entry& _Entry) {
+    std::error_code Error;
+    return _Entry.is_symlink(Error) || Error;
+}
 
 int64_t ToUnixSeconds(fs::file_time_type _Time) {
     // Portable conversion (C++17): shift through both clocks' "now".
@@ -120,6 +129,9 @@ ItemStats StatItem(const fs::directory_entry& _Entry, size_t& _Budget) {
             break;
         }
         std::error_code EntryError;
+        if (IsSymlink(*It)) {
+            continue;
+        }
         if (It->is_regular_file(EntryError)) {
             Stats.SizeBytes += It->file_size(EntryError);
             Stats.FileCount++;
@@ -152,6 +164,9 @@ nlohmann::json DescribeItem(const std::string& _Owner, const std::string& _Categ
             if (Children.size() >= kMaxChildren) {
                 break;
             }
+            if (IsSymlink(Child)) {
+                continue;
+            }
             Children.push_back(Child.path().filename().string());
         }
         Item["Children"] = Children;
@@ -165,10 +180,12 @@ nlohmann::json DescribeItem(const std::string& _Owner, const std::string& _Categ
 ManagementRPCInterface::ManagementRPCInterface(BG::Common::Logger::LoggingSystem* _Logger,
                                                Config::Config* _Config,
                                                ConcurrentUniquePtrRegistry<Simulator::Simulation>* _Simulations,
+                                               Simulator::NetmorphRPCInterface* _Netmorph,
                                                API::RPCManager* _RPCManager) {
     Logger_ = _Logger;
     Config_ = _Config;
     Simulations_ = _Simulations;
+    Netmorph_ = _Netmorph;
     StartedAt_ = std::chrono::system_clock::now();
 
     _RPCManager->AddRoute("Manage/ServerInfo",      std::bind(&ManagementRPCInterface::ServerInfo, this, std::placeholders::_1));
@@ -201,7 +218,8 @@ std::string ManagementRPCInterface::ServerInfo(std::string _JSONRequest) {
     nlohmann::json Sims = nlohmann::json::array();
     int Active = 0;
     for (size_t i = 0; i < Simulations_->size(); i++) {
-        Simulator::Simulation* Sim = Simulations_->read(i);
+        // A shared reference keeps the Simulation alive even if it is removed meanwhile.
+        std::shared_ptr<Simulator::Simulation> Sim = Simulations_->get(i);
         if (Sim == nullptr || Sim->Deleting) {
             continue;
         }
@@ -212,7 +230,7 @@ std::string ManagementRPCInterface::ServerInfo(std::string _JSONRequest) {
         S["T_ms"] = Sim->T_ms;
         S["IsProcessing"] = (bool)(Sim->IsProcessing || Sim->WorkRequested);
         S["IsRendering"] = (bool)Sim->IsRendering;
-        S["KeepResident"] = Sim->KeepResident;
+        S["KeepResident"] = (bool)Sim->KeepResident;
         if (Sim->IsProcessing || Sim->WorkRequested || Sim->IsRendering) {
             Active++;
         }
@@ -249,7 +267,7 @@ std::string ManagementRPCInterface::ListExperiments(std::string _JSONRequest) {
     std::error_code Error;
     for (const auto& UserDir : fs::directory_iterator(Base, fs::directory_options::skip_permission_denied, Error)) {
         std::error_code E;
-        if (!UserDir.is_directory(E)) {
+        if (IsSymlink(UserDir) || !UserDir.is_directory(E)) {
             continue;
         }
         std::string Owner = UserDir.path().filename().string();
@@ -264,6 +282,9 @@ std::string ManagementRPCInterface::ListExperiments(std::string _JSONRequest) {
                 break;
             }
             std::error_code TE;
+            if (IsSymlink(Top)) {
+                continue;
+            }
             std::string TopName = Top.path().filename().string();
             if (Top.is_directory(TE) && kKnownCategories.count(TopName)) {
                 // One entry per saved simulation / model / dataset / render / mesh.
@@ -272,7 +293,14 @@ std::string ManagementRPCInterface::ListExperiments(std::string _JSONRequest) {
                         Truncated = true;
                         break;
                     }
-                    Experiments.push_back(DescribeItem(Owner, TopName, Item, Budget));
+                    if (IsSymlink(Item)) {
+                        continue;
+                    }
+                    nlohmann::json Entry = DescribeItem(Owner, TopName, Item, Budget);
+                    if (TopName == "NetmorphOutput" && Netmorph_ != nullptr) {
+                        Entry["InProgress"] = Netmorph_->OutputInProgress(Item.path().filename().string());
+                    }
+                    Experiments.push_back(Entry);
                 }
             } else {
                 // Anything else a client wrote directly under the user root.
