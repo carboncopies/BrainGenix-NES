@@ -127,6 +127,9 @@ set(MAIN_SOURCES
   ${SRC_DIR}/Core/Util/StoragePaths.cpp
   ${SRC_DIR}/Core/Util/StoragePaths.h
 
+  ${SRC_DIR}/Core/Management/ManagementRPCInterface.cpp
+  ${SRC_DIR}/Core/Management/ManagementRPCInterface.h
+
 
 
   ${SRC_DIR}/Core/Profiling/ProfilingManager.cpp
