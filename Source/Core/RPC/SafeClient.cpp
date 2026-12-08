@@ -22,32 +22,35 @@
 namespace BG {
 
 
+std::shared_ptr<::rpc::client> SafeClient::GetClient() {
+    std::lock_guard<std::mutex> Lock(Mtx_);
+    return Client_;
+}
+
 bool SafeClient::RunVersionCheck() {
 
-    if (Client_ == nullptr) {
+    std::shared_ptr<::rpc::client> Client = GetClient();
+    if (Client == nullptr) {
         return false;
     }
 
-    // Run a query to force it to connect (or fail)
-    std::string Temp;
-    MakeJSONQuery("GetAPIVersion", &Temp);
-    
-
-    // Update our internal status of how the connection is doing
-    ::rpc::client::connection_state RPCStatus = Client_->get_connection_state();
-    if (RPCStatus != ::rpc::client::connection_state::connected) {
-        Logger_->Log("Unable to connect to RPC Service", 3);
-        LastState_ = false;
-    } else {
-        if (!LastState_) {
-            Logger_->Log("NES RPC Connection SERVICE_HEALTHY", 1);
-            LastState_ = true;
-        }
-    }
-
-    // Check Version again (used as a heartbeat 'isAlive' check)
     std::string Version = "undefined";
     bool Status = MakeJSONQuery("GetAPIVersion", &Version, true);
+
+    ::rpc::client::connection_state RPCStatus = Client->get_connection_state();
+    if (RPCStatus != ::rpc::client::connection_state::connected) {
+        if (LastState_ || !FailureLogged_) {
+            Logger_->Log("Unable to connect to RPC Service (will keep retrying; logged again once it is reached)", 3);
+        }
+        LastState_ = false;
+        return false;
+    }
+    if (!LastState_) {
+        Logger_->Log("NES RPC Connection SERVICE_HEALTHY", 1);
+        LastState_ = true;
+        FailureLogged_ = false;
+    }
+
     if (!Status) {
         Logger_->Log("Failed To Get RPC Service API Version String", 1);
         return false;
@@ -64,30 +67,47 @@ bool SafeClient::RunVersionCheck() {
 
 bool SafeClient::Connect() {
     IsHealthy_ = false;
-    Client_ = nullptr;
 
-    // Extract RPC Service Client Parameters, Connect, Configure
-    std::string NESHost = RPCHost_;
-    int NESPort = RPCPort_;
-    int NESTimeout_ms = RPCTimeout_ms;
-    
-    Logger_->Log("Connecting to RPC Service on port: " + std::to_string(NESPort), 1);
-    Logger_->Log("Connecting to RPC Service on host: " + NESHost, 1);
-    Logger_->Log("Connecting to RPC Service with timeout_ms of: " + std::to_string(NESTimeout_ms), 1);
+    std::string NESHost;
+    int NESPort;
+    int NESTimeout_ms;
+    {
+        std::lock_guard<std::mutex> Lock(Mtx_);
+        NESHost = RPCHost_;
+        NESPort = RPCPort_;
+        NESTimeout_ms = RPCTimeout_ms;
+    }
 
+    // Log the connection details once per failure episode, not on every retry.
+    bool Verbose = !FailureLogged_;
+    if (Verbose) {
+        Logger_->Log("Connecting to RPC Service on port: " + std::to_string(NESPort), 1);
+        Logger_->Log("Connecting to RPC Service on host: " + NESHost, 1);
+        Logger_->Log("Connecting to RPC Service with timeout_ms of: " + std::to_string(NESTimeout_ms), 1);
+    }
 
+    std::shared_ptr<::rpc::client> NewClient;
     try {
-        Client_ = std::make_unique<::rpc::client>(NESHost.c_str(), NESPort);
+        NewClient = std::make_shared<::rpc::client>(NESHost.c_str(), NESPort);
     } catch (std::system_error& e) {
-        Logger_->Log("Cannot find RPC Service host (authoritative)", 9);
+        if (Verbose) {
+            Logger_->Log("Cannot find RPC Service host (authoritative)", 9);
+        }
+        FailureLogged_ = true;
         return false;
     }
-    Client_->set_timeout(NESTimeout_ms);
+    NewClient->set_timeout(NESTimeout_ms);
+    {
+        std::lock_guard<std::mutex> Lock(Mtx_);
+        Client_ = NewClient; // The old client is freed once no query uses it any more.
+    }
 
-    // Call GetVersion On Remote - allows us to check that versions match, but also ensures the connection is ready
     bool Status = RunVersionCheck();
     if (Status) {
         IsHealthy_ = true;
+        FailureLogged_ = false;
+    } else {
+        FailureLogged_ = true;
     }
     return Status;
 
@@ -108,10 +128,12 @@ SafeClient::~SafeClient() {
 }
 
 bool SafeClient::SetTimeout(int _Timeout_ms) {
+    std::lock_guard<std::mutex> Lock(Mtx_);
     RPCTimeout_ms = _Timeout_ms;
     return true;
 }
 bool SafeClient::SetHostPort(std::string _Host, int _Port) {
+    std::lock_guard<std::mutex> Lock(Mtx_);
     RPCHost_ = _Host;
     RPCPort_ = _Port;
     return true;
@@ -125,8 +147,12 @@ bool SafeClient::MakeJSONQuery(std::string _Route, std::string* _Result, bool _F
     if (!_ForceQuery && !IsHealthy_) {
         return false;
     }
+    std::shared_ptr<::rpc::client> Client = GetClient();
+    if (!Client) {
+        return false;
+    }
     try {
-        (*_Result) = Client_->call(_Route.c_str()).as<std::string>();
+        (*_Result) = Client->call(_Route.c_str()).as<std::string>();
     } catch (::rpc::timeout& e) {
         Logger_->Log("RPC Connection Timed Out", 3);
         return false;
@@ -145,8 +171,12 @@ bool SafeClient::MakeJSONQuery(std::string _Route, std::string _Query, std::stri
     if (!_ForceQuery && !IsHealthy_) {
         return false;
     }
+    std::shared_ptr<::rpc::client> Client = GetClient();
+    if (!Client) {
+        return false;
+    }
     try {
-        (*_Result) = Client_->call(_Route.c_str(), _Query).as<std::string>();
+        (*_Result) = Client->call(_Route.c_str(), _Query).as<std::string>();
     } catch (::rpc::timeout& e) {
         Logger_->Log("API Connection timed out!",3);
         return false;
@@ -163,8 +193,13 @@ bool SafeClient::MakeJSONQuery(std::string _Route, std::string _Query, std::stri
 
 void SafeClient::RPCManagerThread() {
 
-    // Wait Until Config Valid
-    while (RPCHost_ == "") {
+    // Wait until SetCallback has given us a host, or we are asked to exit
+    // (without that check the destructor hung if SetCallback never came).
+    while (!RequestExit_) {
+        {
+            std::lock_guard<std::mutex> Lock(Mtx_);
+            if (!RPCHost_.empty()) break;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
 
@@ -172,20 +207,27 @@ void SafeClient::RPCManagerThread() {
     // Enter loop
     while (!RequestExit_) {
 
-        // Check Version
-        bool IsHealthy = RunVersionCheck();
+        // Catch-all: an exception escaping this thread would terminate NES.
+        try {
+            // Check Version
+            bool IsHealthy = RunVersionCheck();
 
-        // If not healthy, re-establish connection, retry stuff... For now, nothing...
-        if (!IsHealthy) {
-            if (!Connect()) {
-                Logger_->Log("Failed To Reconnect To RPC Service (Connect() returned false)", 3);
+            // If not healthy, re-establish connection. Failures are logged once
+            // per episode (Connect/RunVersionCheck), not every half second.
+            if (!IsHealthy) {
+                bool WasLogged = FailureLogged_;
+                if (!Connect() && !WasLogged) {
+                    Logger_->Log("Failed To Reconnect To RPC Service (Connect() returned false)", 3);
+                }
             }
+        } catch (const std::exception& e) {
+            Logger_->Log(std::string("API callback client error: ") + e.what(), 3);
+        } catch (...) {
+            Logger_->Log("API callback client error (unknown exception)", 3);
         }
 
-        // Wait 1000ms before polling again
+        // Wait before polling again
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
-
-
     }
 }
 

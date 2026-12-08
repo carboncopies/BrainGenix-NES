@@ -82,10 +82,22 @@ private:
     VisualizerPool* VisualizerPool_;                      /**Pointer to instance of the vizualizerpool class*/
 
     int NextManTaskID = 0; /**Use this, because we use a map not a vector, so that we can expire some to shed old cached stuff*/
-    std::mutex ManTaskMtx; // guards the dynamically allocated object holding ManagerTasks
-    std::map<int, std::unique_ptr<API::ManagerTaskData>> ManagerTasks; /**Status data of launched tasks by Task ID*/
+    std::mutex ManTaskMtx; // guards ManagerTasks and NextManTaskID (not the task data itself, which has its own lock)
+    std::map<int, std::shared_ptr<API::ManagerTaskData>> ManagerTasks; /**Status data of launched tasks by Task ID*/
 
-    bool ResourceChecksIncludeHeap = false; // See how this applies in GetResourceStatus().
+    // Finished tasks are dropped this long after their final status was delivered
+    // through ManTaskStatus, or after finishing if nobody asked for them. Until now
+    // they were kept for the life of the process, with their results (connectomes,
+    // recordings) and thread objects.
+    static constexpr std::chrono::seconds ManTaskKeepAfterDelivery_{120};
+    static constexpr std::chrono::seconds ManTaskKeepUnclaimed_{3600};
+    void ExpireManagerTasks(); // Call with ManTaskMtx held.
+
+    // Held while appending to Simulations_ and SimulationThreads_, so that a
+    // Simulation and its engine thread get the same index.
+    std::mutex SimCreateMtx_;
+
+    std::atomic<bool> ResourceChecksIncludeHeap{false}; // See how this applies in GetResourceStatus().
 
 
 public:

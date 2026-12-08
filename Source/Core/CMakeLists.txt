@@ -125,6 +125,7 @@ set(MAIN_SOURCES
   ${SRC_DIR}/Core/Util/LogLogo.h
   ${SRC_DIR}/Core/Util/SafeContainers.h
   ${SRC_DIR}/Core/Util/StoragePaths.cpp
+  ${SRC_DIR}/Core/Util/Blender.cpp
   ${SRC_DIR}/Core/Util/StoragePaths.h
 
 

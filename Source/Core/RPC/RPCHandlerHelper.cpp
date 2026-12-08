@@ -21,6 +21,14 @@ namespace API {
 
 
 
+// True for routes that only read state: the last path component starts with "Get"
+// (e.g. Simulation/GetStatus, Netmorph/GetStatus, Simulation/GetConnectome).
+static bool IsReadOnlyRoute(const std::string& _RoutePath) {
+    std::string::size_type Slash = _RoutePath.rfind('/');
+    std::string Last = (Slash == std::string::npos) ? _RoutePath : _RoutePath.substr(Slash + 1);
+    return Last.rfind("Get", 0) == 0 || Last.rfind("List", 0) == 0;
+}
+
 // Handy class for standard handler data.
 HandlerData::HandlerData(const std::string& _JSONRequest, BG::Common::Logger::LoggingSystem* _Logger, std::string _RoutePath, Simulations _Simulations, bool PermitBusy, bool NoSimulation) {
 
@@ -30,12 +38,24 @@ HandlerData::HandlerData(const std::string& _JSONRequest, BG::Common::Logger::Lo
     RoutePath_ = _RoutePath;
 
     SimVec = _Simulations;
-    RequestJSON = nlohmann::json::parse(_JSONRequest);
+    // A malformed request must not throw out of the handler: on an RPC worker
+    // thread an escaped exception terminates the whole server.
+    RequestJSON = nlohmann::json::parse(_JSONRequest, nullptr, false);
+    if (RequestJSON.is_discarded()) {
+        Logger_->Log(RoutePath_ + ": request is not valid JSON", 7);
+        RequestJSON = nlohmann::json::object();
+        Status = BGStatusCode::BGStatusInvalidParametersPassed;
+        return;
+    }
     if (RequestJSON.contains("RequestUsername") && RequestJSON["RequestUsername"].is_string()) {
         RequestUsername_ = RequestJSON["RequestUsername"].get<std::string>();
         if (RequestUsername_.empty()) {
             RequestUsername_ = "anonymous";
         }
+    }
+    // Set by the API from the login token, like RequestUsername.
+    if (RequestJSON.contains("RequestUserRole") && RequestJSON["RequestUserRole"].is_string()) {
+        RequestUserRole_ = RequestJSON["RequestUserRole"].get<std::string>();
     }
 
     // bool isloadingsim = (ManTaskData != nullptr); // Man.IsLoadingSim();
@@ -74,25 +94,45 @@ HandlerData::HandlerData(const std::string& _JSONRequest, BG::Common::Logger::Lo
         Status = BGStatusCode::BGStatusInvalidParametersPassed;
         return;
     }
-    ThisSimulation = SimVec->read(SimulationID);
-    if (!ThisSimulation) { // in case deleted with DeleteResidentByID()
+    SimRef_ = SimVec->get(SimulationID);
+    if (!SimRef_) { // in case deleted with DeleteResidentByID()
         Logger_->Log("Simulation with ID "+std::to_string(SimulationID)+" was deleted, cannot make further requests", 8);
         Status = BGStatusCode::BGStatusInvalidParametersPassed;
         return;
     }
-    // Bind filesystem ownership to the authenticated API caller when present.
-    if (!RequestUsername_.empty() && RequestUsername_ != "anonymous") {
+    // One handler at a time per Simulation. DeleteResidentByID sets Deleting
+    // while holding this lock, so after acquiring it the check below is reliable.
+    SimLock_ = std::unique_lock<std::recursive_mutex>(SimRef_->RequestMtx);
+    if (SimRef_->Deleting) {
+        Logger_->Log("Simulation with ID "+std::to_string(SimulationID)+" currently deleting, cannot make further requests", 8);
+        Status = BGStatusCode::BGStatusInvalidParametersPassed;
+        SimLock_.unlock();
+        SimRef_.reset();
+        return;
+    }
+    ThisSimulation = SimRef_.get();
+
+    // The owner is set when the Simulation is created (or loaded). A request
+    // may only claim a Simulation that has no owner yet; it must not take over
+    // someone else's (and with it where its outputs are written).
+    if (!RequestUsername_.empty() && RequestUsername_ != "anonymous"
+        && (ThisSimulation->OwnerUsername.empty() || ThisSimulation->OwnerUsername == "anonymous")) {
         ThisSimulation->OwnerUsername = RequestUsername_;
         BG::NES::Util::Storage::EnsureUserRoot(ThisSimulation->OwnerUsername);
     } else if (ThisSimulation->OwnerUsername.empty()) {
         ThisSimulation->OwnerUsername = "anonymous";
     }
-    // *** Might be slightly risky, incase SimVec was modified right after read(), in
-    //     that case will have to maintain a separate vector next to SimVec with
-    //     "Deleting" flags to set at onset of deleting.
-    if (ThisSimulation->Deleting) { 
-        Logger_->Log("Simulation with ID "+std::to_string(SimulationID)+" currently deleting, cannot make further requests", 8);
-        Status = BGStatusCode::BGStatusInvalidParametersPassed;
+
+    // Everyone may read any Simulation (Get* and List* routes); only its owner,
+    // or an admin, may change, run, save or delete it.
+    if (!IsReadOnlyRoute(RoutePath_) && ThisSimulation->OwnerUsername != "anonymous"
+        && RequestUsername_ != ThisSimulation->OwnerUsername && RequestUserRole_ != "admin") {
+        Logger_->Log(RoutePath_ + " refused: user '" + RequestUsername_ + "' may not change simulation "
+                     + std::to_string(SimulationID) + ", which belongs to '" + ThisSimulation->OwnerUsername + "'", 7);
+        Status = BGStatusCode::BGStatusUnauthorizedInvalidNoToken;
+        ThisSimulation = nullptr;
+        SimLock_.unlock();
+        SimRef_.reset();
         return;
     }
 
@@ -137,7 +177,10 @@ std::string HandlerData::ResponseAndStoreRequest(nlohmann::json& ResponseJSON,  
     //         ThisSimulation->StoreRequestHandled(Source, _RH.at(Source).Route, JSONRequestStr);
     //     }
     // }
-    if (ThisSimulation != nullptr) {
+    // Stored requests are replayed to rebuild a saved Simulation. Requests that
+    // only read (routes named .../Get...) change nothing, and storing them made
+    // the list grow with every status poll for as long as a Simulation existed.
+    if (store && ThisSimulation != nullptr && !IsReadOnlyRoute(RoutePath_)) {
         ThisSimulation->StoreRequestHandled(RoutePath_, JSONRequestStr);
     }
 
@@ -188,6 +231,10 @@ Simulator::Simulation* HandlerData::Sim() const {
 
 const nlohmann::json& HandlerData::ReqJSON() const {
     return RequestJSON;
+}
+
+std::string HandlerData::RequestUserRole() const {
+    return RequestUserRole_;
 }
 
 std::string HandlerData::RequestUsername() const {
