@@ -14,6 +14,10 @@
 #include <string>
 #include <memory>
 #include <map>
+#include <mutex>
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
 #include <nlohmann/json.hpp>
@@ -73,6 +77,10 @@ struct ManagerTaskData {
     int InputInt; // optional, useful for something like Simulation ID
     Simulator::Simulation* InputSim = nullptr; // optional, quick pointer to Simulation object
     std::map<int, bool> InputFlags; // optional, map of options
+    std::string RequestUsername; // optional, API user who made the request (e.g. owner of a loaded Simulation)
+
+    // Set by AddManagerTask when InputSim is given: keeps InputSim alive until the task ends.
+    std::shared_ptr<Simulator::Simulation> InputSimRef;
 
     // Must be set before calling AddManagerTask:
     std::unique_ptr<std::thread> Task;
@@ -80,18 +88,68 @@ struct ManagerTaskData {
     // Is set within AddManagerTask:
     int ID = -1; 
 
-    // Results set by the Task thread:
-    ManagerTaskStatus Status = ManagerTaskStatus::Active;
-    nlohmann::json OutputData = nlohmann::json::object();
+    // Results set by the Task thread. The task thread and ManTaskStatus
+    // requests run concurrently, so Status and OutputData are only accessed
+    // through the methods below, which hold Mtx_.
     int ReplaceSimulationID = -1;
 
     ManagerTaskData(ManagedTasks _task): TaskType(_task) {}
 
-    void SetStatus(ManagerTaskStatus _status) { Status = _status; }
+    /** Sets the status (task thread). */
+    void SetStatus(ManagerTaskStatus _status) {
+        std::lock_guard<std::mutex> Lock(Mtx_);
+        Status_ = _status;
+        if (_status != ManagerTaskStatus::Active) FinishedAt_ = std::chrono::steady_clock::now();
+    }
 
-    void IncludeStatusInOutputData() { OutputData["TaskStatus"] = int(Status); }
+    /** Publishes the task's output and final status in one step (task thread).
+     *  Build the output in a local object first; it is moved in, not copied. */
+    void Finish(nlohmann::json&& _Output, ManagerTaskStatus _status) {
+        std::lock_guard<std::mutex> Lock(Mtx_);
+        OutputData_ = std::move(_Output);
+        Status_ = _status;
+        FinishedAt_ = std::chrono::steady_clock::now();
+    }
+
+    ManagerTaskStatus GetStatus() {
+        std::lock_guard<std::mutex> Lock(Mtx_);
+        return Status_;
+    }
+
+    /** The ManTaskStatus response: the output data plus StatusCode and TaskStatus.
+     *  Records the first delivery of a final status, for expiry. */
+    std::string StatusResponse(int _StatusCode) {
+        std::lock_guard<std::mutex> Lock(Mtx_);
+        OutputData_["StatusCode"] = _StatusCode;
+        OutputData_["TaskStatus"] = int(Status_);
+        if (Status_ != ManagerTaskStatus::Active && !Delivered_) {
+            Delivered_ = true;
+            DeliveredAt_ = std::chrono::steady_clock::now();
+        }
+        return OutputData_.dump();
+    }
+
+    /** Whether this finished task may be dropped: its result was delivered at
+     *  least _AfterDelivery ago, or it finished _Unclaimed ago and nobody asked. */
+    bool Expired(std::chrono::steady_clock::time_point _Now, std::chrono::seconds _AfterDelivery, std::chrono::seconds _Unclaimed) {
+        if (!ThreadDone) return false;
+        std::lock_guard<std::mutex> Lock(Mtx_);
+        if (Status_ == ManagerTaskStatus::Active) return false;
+        if (Delivered_) return _Now - DeliveredAt_ >= _AfterDelivery;
+        return _Now - FinishedAt_ >= _Unclaimed;
+    }
 
     bool HasReplacementSimID() { return ReplaceSimulationID >= 0; }
+
+    std::atomic<bool> ThreadDone{false}; // Set as the very last step of the task thread.
+
+private:
+    std::mutex Mtx_;
+    ManagerTaskStatus Status_ = ManagerTaskStatus::Active;
+    nlohmann::json OutputData_ = nlohmann::json::object();
+    std::chrono::steady_clock::time_point FinishedAt_{};
+    bool Delivered_ = false;
+    std::chrono::steady_clock::time_point DeliveredAt_{};
 };
 
 

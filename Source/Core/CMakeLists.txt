@@ -125,6 +125,7 @@ set(MAIN_SOURCES
   ${SRC_DIR}/Core/Util/LogLogo.h
   ${SRC_DIR}/Core/Util/SafeContainers.h
   ${SRC_DIR}/Core/Util/StoragePaths.cpp
+  ${SRC_DIR}/Core/Util/Blender.cpp
   ${SRC_DIR}/Core/Util/StoragePaths.h
 
   ${SRC_DIR}/Core/Management/ManagementRPCInterface.cpp
@@ -293,6 +294,7 @@ set(UNITTEST_SOURCES
   ${SRC_DIR}/Core/Simulator/BallAndStick/BSMorphology.test.cpp
 
   ${SRC_DIR}/Core/Simulator/Receptors/NMDAReceptor.test.cpp
+  ${SRC_DIR}/Core/Simulator/Structs/SimulationReceptorStrength.test.cpp
   ${SRC_DIR}/Core/Simulator/Receptors/AMPAReceptor.test.cpp
   ${SRC_DIR}/Core/Simulator/Receptors/Receptor.test.cpp
   

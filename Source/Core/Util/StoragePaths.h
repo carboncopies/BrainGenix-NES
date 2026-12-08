@@ -14,12 +14,14 @@ std::string GetOutputBasePath();
 std::string SanitizeUsername(const std::string& Username);
 std::string UserRoot(const std::string& Username);
 
-// Resolve a CWD-relative handle (e.g. "Renders/...", "NetmorphOutput/...")
-// under /var/lib/BrainGenix/NES/<username>/.
+// Resolve a handle (e.g. "Renders/...", "NetmorphOutput/...") under
+// <OutputBase>/<username>/. Returns "" if the result would lie outside that
+// user's root (absolute paths elsewhere, "..", symlinks): it is used for writes.
 std::string Resolve(const std::string& Username, const std::string& RelativePath);
 
-// Prefer Username, then scan sibling user directories under the output base.
-// Used for unauthenticated Dataset/GetImage fetches where only the handle is known.
+// Prefer Username, then scan sibling user directories under the output base
+// (data is readable by all users). Returns "" for anything outside the output
+// base. Used for reads where only the handle is known.
 std::string FindExisting(const std::string& RelativePath, const std::string& PreferredUsername = "");
 
 // Create <OutputBase>/<sanitized-username>/ with world rwx (0777) so any OS

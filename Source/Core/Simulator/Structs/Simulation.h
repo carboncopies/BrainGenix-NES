@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cassert>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -94,7 +95,7 @@ protected:
     std::vector<StoredRequest> StoredRequests;
     int StoredReqID = 0; // Used to create request IDs for stored NESRequests.
 
-    int RunningManagedTasksCounter = 0; // Tracks running managed tasks, but not Netmorph thread or the thread in SimulationThreads_.
+    std::atomic<int> RunningManagedTasksCounter{0}; // Tracks running managed tasks, but not Netmorph thread or the thread in SimulationThreads_.
 
 public:
     BG::Common::Logger::LoggingSystem* Logger_ = nullptr;
@@ -102,8 +103,14 @@ public:
     std::string Name; /**Name of the simulation*/
     int ID;           /**ID of the simulation*/
     std::string OwnerUsername = "anonymous"; /**API username that owns this simulation's filesystem outputs*/
-    bool KeepResident = true; // Can be used to delete this specific simulation (see DeleteResidentByID)
-    bool Deleting = false;    // Turn this on when deleting this Simulation starts to prevent new threads being started by requests
+    std::atomic<bool> KeepResident{true}; // Can be used to delete this specific simulation (see DeleteResidentByID)
+    std::atomic<bool> Deleting{false};    // Set (under RequestMtx) when deleting this Simulation starts, to refuse new requests on it
+
+    // Held by API::HandlerData for the whole of each request handler on this
+    // Simulation, so handlers on the same Simulation run one at a time (they
+    // modify its members without other locking). Recursive in case a handler
+    // ends up handling a nested request on the same Simulation.
+    std::recursive_mutex RequestMtx;
 
     int RandomSeed = 0; /** Master random seed for this simulation. */
     std::unique_ptr<Distributions::Generic> MasterRandom_;
@@ -175,7 +182,10 @@ public:
 
     int GetRunningManagedTasksCounter() { return RunningManagedTasksCounter; }
     void IncRunningManagedTasksCounter() { RunningManagedTasksCounter++; }
-    void DecRunningManagedTasksCounter() { if (RunningManagedTasksCounter>0) RunningManagedTasksCounter--; }
+    void DecRunningManagedTasksCounter() {
+        int Current = RunningManagedTasksCounter.load();
+        while (Current > 0 && !RunningManagedTasksCounter.compare_exchange_weak(Current, Current - 1)) {}
+    }
 
     /**
      * Takes a fresh random seed and creates a new random generator with that
@@ -236,9 +246,12 @@ public:
 
     Geometries::Geometry* FindShapeByID(int ShapeID);
 
-    bool UpdatePrePostStrength(int PresynapticID, int PostsynapticID, float NewConductance_nS);
-    void UpdateAllStrength(float NewConductance_nS);
-    bool UpdateBatchPrePostStrength(const std::vector<int>& PresynapticIDVec, const std::vector<int>& PostsynapticIDVec, const std::vector<float>& NewConductance_nSVec);
+    // NT < 0 (default) keeps the legacy behavior; NT >= 0 is a
+    // Connections::NeurotransmitterType and restricts the update to that type.
+    bool UpdatePrePostStrength(int PresynapticID, int PostsynapticID, float NewConductance_nS, int NT = -1);
+    void UpdateAllStrength(float NewConductance_nS, int NT = -1);
+    // NeurotransmitterVec is empty (legacy) or has one entry per pair (-1 = legacy for that pair).
+    bool UpdateBatchPrePostStrength(const std::vector<int>& PresynapticIDVec, const std::vector<int>& PostsynapticIDVec, const std::vector<float>& NewConductance_nSVec, const std::vector<int>& NeurotransmitterVec = {});
 
     void AttachDirectStim(std::vector<std::tuple<float, size_t>> listOfStims);
     void SetSpontaneousActivity(std::vector<std::tuple<float, float, size_t>> spontSpikeSettings);

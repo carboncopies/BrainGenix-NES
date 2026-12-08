@@ -13,6 +13,10 @@
 // Standard Libraries (BG convention: use <> instead of "")
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <atomic>
+#include <thread>
+#include <string>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
 #include <rpc/client.h>
@@ -36,7 +40,12 @@ class SafeClient {
 
 private:
 
-    std::unique_ptr<::rpc::client> Client_; /**Client to upstream NES Service*/
+    // Client_ is replaced by the manager thread on reconnect while other threads
+    // query through it, and the host/port/timeout are set by SetCallback requests
+    // while the manager thread reads them: all four are accessed under Mtx_ only.
+    // Queries copy the shared_ptr under the lock and call outside it.
+    std::mutex Mtx_;
+    std::shared_ptr<::rpc::client> Client_; /**Client to upstream NES Service*/
     std::atomic_bool IsHealthy_; /**Boolean indicating if the client is healhy or not*/
     std::atomic_bool RequestExit_; /**Indicates if the thread is to be terminated or not*/
     
@@ -45,6 +54,9 @@ private:
     std::thread ClientManager_; /**Thread that owns the client, and autoreconnects, etc.*/
 
     bool LastState_ = false;
+    bool FailureLogged_ = false; /**Manager thread only: a connection failure was logged; stay quiet until it recovers*/
+
+    std::shared_ptr<::rpc::client> GetClient();
 
 
 

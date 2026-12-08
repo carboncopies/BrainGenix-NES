@@ -936,9 +936,13 @@ bool BuildLIFCFromNetmorphNetwork(NetmorphParameters& _Params) {
 }
 // ---
 
-Netmorph NetmorphRun(int* _StatusPercent, const std::string& _Modelfile, Netmorph2NESLogging* _embedlog, const std::string& _OverrideOutputDir) {
+Netmorph NetmorphRun(int* _StatusPercent, const std::string& _Modelfile, Netmorph2NESLogging* _embedlog, const std::string& _OverrideOutputDir, const std::string& _BlenderExecPath) {
 
   Netmorph res(_embedlog, _StatusPercent);
+  // The model text comes from a client: it may not read server files
+  // (include=) or choose the program run for .blend output (blender_exec_path).
+  res.embedder_restricts_model = true;
+  res.embedder_blender_exec_path = _BlenderExecPath;
   res.embedded_run(_Modelfile, _OverrideOutputDir);
 
   return res;
@@ -949,21 +953,31 @@ int ExecuteNetmorphOperation(BG::Common::Logger::LoggingSystem* _Logger, Netmorp
     // Create link to redirect messaging from Netmorph to the NES Logger.
     std::unique_ptr<Nm2NESLogging> _embedlog = std::make_unique<Nm2NESLogging>(*_Logger);
 
-    _Logger->Log("Starting Netmorph Simulation", 5);
-    _Params->Result = NetmorphRun(&_Params->Progress_percent, _Params->ModelContent, _embedlog.release(), _Params->OutputDirectory);
+    // This runs on its own std::thread: an exception escaping it would terminate
+    // NES, so a failure is logged and reported as a failed run instead.
+    try {
+        _Logger->Log("Starting Netmorph Simulation", 5);
+        _Params->Result = NetmorphRun(&_Params->Progress_percent, _Params->ModelContent, _embedlog.release(), _Params->OutputDirectory, _Params->BlenderExecPath);
 
-    _Logger->Log("Netmorph Simulation Finished", 5);
+        _Logger->Log("Netmorph Simulation Finished", 5);
 
-    if (_Params->Result.Status) {
-        if (_Params->Sim->SimNeuronClass == LIFCNEURONS) {
-            BuildLIFCFromNetmorphNetwork(*_Params);
-        } else {
-            BuildFromNetmorphNetwork(*_Params);
+        if (_Params->Result.Status) {
+            if (_Params->Sim->SimNeuronClass == LIFCNEURONS) {
+                BuildLIFCFromNetmorphNetwork(*_Params);
+            } else {
+                BuildFromNetmorphNetwork(*_Params);
+            }
         }
-    }
 
-    _Params->Result.postop();
-    _Params->State = Netmorph_DONE;
+        _Params->Result.postop();
+    } catch (const std::exception& e) {
+        _Logger->Log(std::string("Netmorph run failed with exception: ") + e.what(), 8);
+        _Params->Result.Status = false;
+    } catch (...) {
+        _Logger->Log("Netmorph run failed with an unknown exception", 8);
+        _Params->Result.Status = false;
+    }
+    _Params->State = Netmorph_DONE; // Last: status requests read Result once they see DONE.
 
     #ifdef SPINES_TEST
     _Logger->Log("SPINES_TEST:\nNumber of synaptic receptors collected: "+std::to_string(spines_test.collected.size()), 5);

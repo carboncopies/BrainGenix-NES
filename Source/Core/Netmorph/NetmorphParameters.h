@@ -31,6 +31,8 @@
 // Standard Libraries (BG convention: use <> instead of "")
 #include <cstdint>
 #include <vector>
+#include <atomic>
+#include <string>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
 #include <vsg/maths/vec3.h>
@@ -67,12 +69,16 @@ struct NetmorphParameters {
     std::string ModelContent; /**String containing the Netmorph model.*/
 
     std::string OutputDirectory; /**A unique output directory. */
+    std::string BlenderExecPath; /**The Blender NES chose for this run ("" = none): never the model's own blender_exec_path. */
 
     int Progress_percent; /**Netmorph status percent*/
 
     Netmorph Result; /**Output provided by netmorph written to this struct*/
 
-    NetmorphState State = Netmorph_NONE; /**Sets the state of this Netmorph task*/
+    // Written by the request thread (REQUESTED) and the Netmorph thread (DONE),
+    // read by status requests. Atomic, and set to DONE only after Result is
+    // complete, so a status request that sees DONE also sees the whole Result.
+    std::atomic<NetmorphState> State{Netmorph_NONE}; /**Sets the state of this Netmorph task*/
 
 };
 
