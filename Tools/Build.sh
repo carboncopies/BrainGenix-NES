@@ -52,6 +52,11 @@ else
 
     # Make Only BrainGenix-NES
     echo "[BG BUILD HELPER] - Configuring Build Files"
+    # CMake 4 (e.g. on Ubuntu 26.04) refuses projects that claim to support CMake
+    # older than 3.5, as some vcpkg ports do (yaml-cpp 0.8.0). This lets them build;
+    # CMake 3 ignores it. VCPKG_KEEP_ENV_VARS passes it on to vcpkg's port builds.
+    export CMAKE_POLICY_VERSION_MINIMUM=3.5
+    export VCPKG_KEEP_ENV_VARS="${VCPKG_KEEP_ENV_VARS:+$VCPKG_KEEP_ENV_VARS;}CMAKE_POLICY_VERSION_MINIMUM"
     cmake .. -D CMAKE_BUILD_TYPE=$BuildType
 
     # Set Config Var
