@@ -94,6 +94,23 @@ setup_venv() {
     run_cmd "$VENV_DIR/bin/python" -m pip install -r "$REPO_ROOT/requirements.txt"
 }
 
+# The shared folder for all NES output (Output_BasePath in NES.yaml), with one
+# folder per BrainGenix user. NES keeps it world-writable on purpose (shared lab
+# storage: the NES of any OS account may write there), but an ordinary account
+# can't create it in /var/lib, so it is made here, once per machine.
+setup_output_folder() {
+    local base
+    base="$(sed -n 's/^Output_BasePath:[[:space:]]*//p' "$REPO_ROOT/Source/Data/NES.yaml" | head -n 1)"
+    base="${base:-/var/lib/BrainGenix/NES}"
+    if [ -d "$base" ]; then
+        echo "NES output folder $base exists"
+        return 0
+    fi
+    echo "Making the shared NES output folder $base"
+    ensure_sudo
+    run_cmd $SUDO install -d -m 0777 "$base"
+}
+
 echo "Entering repository root: $REPO_ROOT"
 cd "$REPO_ROOT"
 
@@ -106,6 +123,7 @@ else
 fi
 
 setup_venv
+setup_output_folder
 
 echo "Updating submodules"
 run_cmd git submodule sync --recursive

@@ -42,3 +42,12 @@ cd Tools
 ```
 
 See [Docs/MacOS.md](Docs/MacOS.md) for prerequisites, MoltenVK notes, and VSDA rendering expectations.
+
+## Output folder
+
+NES writes its output (e.g. Netmorph runs and renderings) under one shared folder,
+`Output_BasePath` in `NES.yaml` (default `/var/lib/BrainGenix/NES`), with one folder per BrainGenix user. It is
+world-writable on purpose, so that the NES of any OS account on the machine can write there. `Setup.sh` makes it
+(with `sudo`) if it doesn't exist yet. Without it, requests that write output fail, e.g. Netmorph runs. To make it by
+hand: `sudo install -d -m 0777 /var/lib/BrainGenix/NES`. For `.blend` output, NES also needs Blender: see
+[Docs/Blender.md](Docs/Blender.md).
