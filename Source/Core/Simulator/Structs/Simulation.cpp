@@ -299,10 +299,11 @@ int Simulation::AddLIFCReceptor(Connections::LIFCReceptor& _C) {
 }
 
 // PeakConductance_nS, OnsetDelay_ms are determined from NetmorphLIFCReceptorRaw data.
+// Conduction delay: HillocDistance_um / Velocity_mps is in um/(m/s) = 1e-6 s = 1e-3 ms.
 int Simulation::AddNetmorphLIFCReceptor(Connections::LIFCReceptor& _C, Connections::NetmorphLIFCReceptorRaw& _CDataRaw) {
 
     _C.PeakConductance_nS = _CDataRaw.ReceptorQuantity * _CDataRaw.ReceptorPeakConductance_nS;
-    _C.OnsetDelay_ms = _CDataRaw.SynapticDelay_ms + (_CDataRaw.HillocDistance_um*1e-6/_CDataRaw.Velocity_mps);
+    _C.OnsetDelay_ms = _CDataRaw.SynapticDelay_ms + (_CDataRaw.HillocDistance_um*1e-3/_CDataRaw.Velocity_mps);
 
     return AddLIFCReceptor(_C);
 
