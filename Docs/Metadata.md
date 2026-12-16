@@ -226,7 +226,8 @@ and `Simulation/SaveModel`:
 | `Metadata` | object, the first `user` fields |
 | `CellTypesFromRegions` | `true` to fill `cell_types` from Netmorph region names (`Netmorph/StartSimulation` only) |
 
-Their replies also carry `SimulationUUID`; `Netmorph/StartSimulation` also
+Their replies also carry `SimulationUUID`, as does `Simulation/Create`'s
+(from NES 1.9.1); `Netmorph/StartSimulation` also
 returns `NetmorphOutputID`, and the `Simulation/Load` task's result has the
 new simulation's `SimulationUUID`. A malformed `ClientContext`, `Metadata` or
 `CellTypesFromRegions` is refused with `StatusCode` 2 and an `Error` that says
