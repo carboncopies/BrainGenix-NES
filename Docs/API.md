@@ -387,6 +387,301 @@ We use JSON requests, so the route and example requests are listed below:
     ]
 ```
 
+### LIFC neurons
+
+The routes for LIFC (LIFCompartmental) neurons. What each field means, the
+units, typical values and the order in which to build a model are in
+[LIFC.md](LIFC.md). All fields are required unless marked optional.
+
+### Simulation - Compartments - LIFC - Create
+ - Name: `Simulation/Compartments/LIFC/Create`  
+ - A compartment on a shape. Its membrane fields are stored but not simulated: the neuron's fields are.
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        ShapeID: int,
+        RestingPotential_mV: float,
+        ResetPotential_mV: float,
+        SpikeThreshold_mV: float,
+        MembraneResistance_MOhm: float,
+        MembraneCapacitance_pF: float,
+        AfterHyperpolarizationAmplitude_mV: float,
+        Name: str
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE,
+        CompartmentID: int
+    ]
+```
+
+### Simulation - Neuron - LIFC - Create
+ - Name: `Simulation/Neuron/LIFC/Create`  
+ - Refused (status `BGStatusInvalidParametersPassed`) when `AdaptiveThresholdDiffPerSpike` is not 0 and `AdaptiveTresholdRecoveryTime_ms` <= 0, or when `AdaptiveThresholdFloorDeltaPerSpike_mV` > 0 and `AdaptiveThresholdFloorRecoveryTime_ms` <= 0.
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        SomaIDs: list<int>,
+        DendriteIDs: list<int>,
+        AxonIDs: list<int>,
+        RestingPotential_mV: float,
+        ResetPotential_mV: float,
+        SpikeThreshold_mV: float,
+        MembraneResistance_MOhm: float,
+        MembraneCapacitance_pF: float,
+        RefractoryPeriod_ms: float,
+        SpikeDepolarization_mV: float,
+        UpdateMethod: str ("ExpEulerCm" | "ExpEulerRm" | "ForwardEuler" | "Classical"),
+        ResetMethod: str ("ToVm" | "Onset" | "After"),
+        AfterHyperpolarizationReversalPotential_mV: float,
+        FastAfterHyperpolarizationRise_ms: float,
+        FastAfterHyperpolarizationDecay_ms: float,
+        FastAfterHyperpolarizationPeakConductance_nS: float,
+        FastAfterHyperpolarizationMaxPeakConductance_nS: float,
+        FastAfterHyperpolarizationHalfActConstant: float,
+        SlowAfterHyperpolarizationRise_ms: float,
+        SlowAfterHyperpolarizationDecay_ms: float,
+        SlowAfterHyperpolarizationPeakConductance_nS: float,
+        SlowAfterHyperpolarizationMaxPeakConductance_nS: float,
+        SlowAfterHyperpolarizationHalfActConstant: float,
+        AfterHyperpolarizationSaturationModel: str ("clip" | "sigmoid"),
+        FatigueThreshold: float,
+        FatigueRecoveryTime_ms: float,
+        AfterDepolarizationReversalPotential_mV: float,
+        AfterDepolarizationRise_ms: float,
+        AfterDepolarizationDecay_ms: float,
+        AfterDepolarizationPeakConductance_nS: float,
+        AfterDepolarizationSaturationMultiplier: float,
+        AfterDepolarizationRecoveryTime_ms: float,
+        AfterDepolarizationDepletion: float,
+        AfterDepolarizationSaturationModel: str ("clip" | "resource"),
+        AdaptiveThresholdDiffPerSpike: float,
+        AdaptiveTresholdRecoveryTime_ms: float,
+        AdaptiveThresholdDiffPotential_mV: float,
+        AdaptiveThresholdFloor_mV: float,
+        AdaptiveThresholdFloorDeltaPerSpike_mV: float,
+        AdaptiveThresholdFloorRecoveryTime_ms: float,
+        Name: str
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE,
+        NeuronID: int
+    ]
+```
+
+### Simulation - Neuron - LIFC - Edit
+ - Name: `Simulation/Neuron/LIFC/Edit`  
+ - Changes the given fields of the listed neurons (an empty list means all neurons) and sets their membrane potential to the resting potential. Only these seven fields can be edited; each is optional.
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        NeuronIDs: list<int>,
+        RestingPotential_mV: float (optional),
+        ResetPotential_mV: float (optional),
+        SpikeThreshold_mV: float (optional),
+        MembraneResistance_MOhm: float (optional),
+        MembraneCapacitance_pF: float (optional),
+        RefractoryPeriod_ms: float (optional),
+        SpikeDepolarization_mV: float (optional)
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE
+    ]
+```
+
+### Simulation - LIFCReceptor - Create
+ - Name: `Simulation/LIFCReceptor/Create`  
+ - One receptor type at one synapse. Both compartments must belong to neurons that already exist.
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        SourceCompartmentID: int,
+        DestinationCompartmentID: int,
+        ReversalPotential_mV: float,
+        PSPRise_ms: float,
+        PSPDecay_ms: float,
+        PeakConductance_nS: float,
+        Weight: float,
+        OnsetDelay_ms: float,
+        Neurotransmitter: str ("AMPA" | "NMDA" | "GABA"),
+        voltage_gated: bool,
+        STDP_Method: str ("Hebbian" | "Anti-Hebbian" | "None"),
+        STDP_A_pos: float,
+        STDP_A_neg: float,
+        STDP_Tau_pos: float,
+        STDP_Tau_neg: float,
+        STDP_Shift: float,
+        ReceptorMorphology: int,
+        Name: str
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE,
+        ReceptorID: int
+    ]
+```
+
+### Simulation - NetmorphLIFCReceptor - Create
+ - Name: `Simulation/NetmorphLIFCReceptor/Create`  
+ - As `Simulation/LIFCReceptor/Create`, with `PeakConductance_nS` = `ReceptorQuantity` x `ReceptorPeakConductance_nS` and `OnsetDelay_ms` = `SynapticDelay_ms` + `HillocDistance_um` / `Velocity_mps`.
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        SourceCompartmentID: int,
+        DestinationCompartmentID: int,
+        ReversalPotential_mV: float,
+        PSPRise_ms: float,
+        PSPDecay_ms: float,
+        ReceptorPeakConductance_nS: float,
+        ReceptorQuantity: int,
+        HillocDistance_um: float,
+        Velocity_mps: float,
+        SynapticDelay_ms: float,
+        Neurotransmitter: str ("AMPA" | "NMDA" | "GABA"),
+        voltage_gated: bool,
+        Weight: float,
+        STDP_Method: str ("Hebbian" | "Anti-Hebbian" | "None"),
+        STDP_A_pos: float,
+        STDP_A_neg: float,
+        STDP_Tau_pos: float,
+        STDP_Tau_neg: float,
+        STDP_Shift: float,
+        ReceptorMorphology: int,
+        Name: str
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE,
+        ReceptorID: int
+    ]
+```
+
+### Simulation - LIFCAbstractedFunctional
+ - Name: `Simulation/LIFCAbstractedFunctional`  
+ - Group the receptors of one type from one neuron onto another (default true). Set before creating receptors.
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        UseAbstractedFunctional: bool
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE
+    ]
+```
+
+### Simulation - LIFCPreciseSpikeTimes
+ - Name: `Simulation/LIFCPreciseSpikeTimes`  
+ - Interpolate spike times within a time step (default false).
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        UsePreciseSpikeTimes: bool
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE
+    ]
+```
+
+### Simulation - SetSTDP
+ - Name: `Simulation/SetSTDP`  
+ - Apply STDP to receptor weights during runs (default false).
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        DoSTDP: bool
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE
+    ]
+```
+
+### Simulation - SetPrePostStrength
+ - Name: `Simulation/SetPrePostStrength`  
+ - Sets the effective peak conductance from `PreSyn` to `PostSyn` (neuron IDs) by changing receptor weights. With `Neurotransmitter`, only receptors of that type change; without it, the first AMPA group gets the conductance and the other groups from `PreSyn` get weight 0 (LIFC). See [LIFC.md](LIFC.md#strength-routes).
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        PreSyn: int,
+        PostSyn: int,
+        Conductance_nS: float,
+        Neurotransmitter: str ("AMPA" | "NMDA" | "GABA", optional)
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE
+    ]
+```
+
+### Simulation - BatchSetPrePostStrength
+ - Name: `Simulation/BatchSetPrePostStrength`  
+ - `Simulation/SetPrePostStrength` for lists of equal length. `Neurotransmitter` is one type for all entries or a list with one per entry.
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        PreSyn: list<int>,
+        PostSyn: list<int>,
+        Conductance_nS: list<float>,
+        Neurotransmitter: str or list<str> (optional)
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE
+    ]
+```
+
+### Simulation - SetAllStrength
+ - Name: `Simulation/SetAllStrength`  
+ - `Simulation/SetPrePostStrength` for every connected pair of neurons, e.g. to clear all strengths before setting some.
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        Conductance_nS: float,
+        Neurotransmitter: str ("AMPA" | "NMDA" | "GABA", optional)
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE
+    ]
+```
+
 ### Simulation - PatchClampDAC - Create
  - Name: `Simulation/PatchClampDAC/Create`  
  - Query: 
