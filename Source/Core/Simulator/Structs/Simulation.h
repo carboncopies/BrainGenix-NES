@@ -127,6 +127,7 @@ public:
         STDP_NEAREST = 1, // both spike orders, presynaptic arrival time, independent of neuron order
     };
     int STDPMode = STDP_LEGACY;
+    void SetSTDPMode(int _Mode); // Switching to Nearest marks the spikes so far as processed
     bool use_abstracted_LIF_receptors = true; // Abstracted functional receptors with LIFCNeuron
     bool triangulate_precise_spiketimes = false; // Use this with larger Dt_ms for better spike time precision
 

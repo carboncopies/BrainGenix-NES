@@ -1761,6 +1761,17 @@ enum sim_methods {
     NUMsimmethods,
 };
 
+void Simulation::SetSTDPMode(int _Mode) {
+    if ((_Mode == STDP_NEAREST) && (STDPMode != STDP_NEAREST) && (SimNeuronClass == LIFCNEURONS)) {
+        // Spikes from before the switch are not paired with each other, so
+        // that they are not applied all at once at the next step.
+        for (auto & RData : LIFCReceptorDataVec) {
+            RData->STDP_Step(this->T_ms, false);
+        }
+    }
+    STDPMode = _Mode;
+}
+
 void Simulation::RunFor(float tRun_ms) {
     assert(Logger_ != nullptr);
     

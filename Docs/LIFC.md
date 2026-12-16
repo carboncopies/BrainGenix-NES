@@ -41,6 +41,7 @@ and saved, but the simulation uses the neuron's parameters.
 | `Simulation/LIFCAbstractedFunctional` | `UseAbstractedFunctional` | true | Group receptors, see below. Set it before creating receptors: the groups are formed as receptors are added. |
 | `Simulation/LIFCPreciseSpikeTimes` | `UsePreciseSpikeTimes` | false | Interpolate the spike time within a time step where the membrane potential crossed the threshold. Useful with larger `Dt_ms`. |
 | `Simulation/SetSTDP` | `DoSTDP` | false | Apply STDP to receptor weights during the run. |
+| `Simulation/SetSTDP` | `Mode` (optional) | `Legacy` | `Legacy` or `Nearest`: how spikes are paired, see [STDP](#stdp). Sending `SetSTDP` without `Mode` keeps the current mode. |
 
 ### Receptor groups (abstracted functional receptors)
 
@@ -195,14 +196,42 @@ the same synapse are two receptors that can share a shape.
 | `ReceptorMorphology` | | Shape ID of the synapse. | |
 | `Name` | | Free text. | |
 
-STDP runs when the postsynaptic neuron fires (with `DoSTDP` on), for each of
-its input groups, with the last spike time t_pre of the presynaptic neuron:
-Δt* = t_post − t_pre − shift (`Hebbian`) or t_pre − t_post − shift
-(`Anti-Hebbian`). Then Δw = A_pos × (Δt*/τ_pos) × exp(−Δt*/τ_pos) for
-Δt* ≥ 0, and Δw = A_neg × (Δt*/τ_neg) × exp(Δt*/τ_neg) for Δt* < 0, and the
-weight is kept within 0..1. As updates happen only at postsynaptic spikes, a
-presynaptic spike that follows a postsynaptic one is paired with the next
-postsynaptic spike, not with the previous one.
+### STDP
+
+Both modes use the same curve. For a pair of spikes with time difference Δt
+(postsynaptic spike minus presynaptic input, in ms), let
+Δt* = Δt − shift (`Hebbian`) or −Δt − shift (`Anti-Hebbian`). Then
+Δw = A_pos × (Δt*/τ_pos) × exp(−Δt*/τ_pos) for Δt* ≥ 0, and
+Δw = A_neg × (Δt*/τ_neg) × exp(Δt*/τ_neg) for Δt* < 0, and the weight is kept
+within 0..1. A negative `STDP_Shift` moves the border between strengthening
+and weakening to inputs that come just after the postsynaptic spike: with
+shift −4 ms, an input up to 4 ms after the spike still strengthens the
+synapse. The shift describes the measured curve (Bi & Poo 1998 measured from
+EPSP onset); it is not derived from the model's delays.
+
+`Mode` chooses how spikes are paired:
+
+- `Nearest` (Bi & Poo, both sides). The presynaptic input time is the arrival
+  at the synapse, t_pre + `OnsetDelay_ms`. A postsynaptic spike is paired
+  with the latest input at or before it, which strengthens a `Hebbian`
+  synapse. An input is paired with the latest postsynaptic spike before it,
+  which weakens a `Hebbian` synapse. An input and a postsynaptic spike at the
+  same time are paired once, with Δt = 0. STDP runs after all neurons have
+  been updated in a time step, so the result does not depend on the order of
+  the neurons. While `DoSTDP` is off, and before a switch to `Nearest`,
+  spikes are not paired with each other; the latest of them can still be
+  paired with a later spike.
+- `Legacy` (the default, NES behaviour up to 2026-12). STDP runs only when
+  the postsynaptic neuron fires, with the last spike time of the presynaptic
+  neuron and without the onset delay: Δt = t_post − t_pre. An input after the
+  postsynaptic spike is paired with the next postsynaptic spike, so a
+  `Hebbian` synapse with shift ≤ 0 is only strengthened. Neurons are updated
+  in ID order, so when two connected neurons fire in the same time step the
+  lower ID sees the other's previous spike and the higher ID sees the current
+  one.
+
+The model does not yet include a dendritic back-propagation delay: the
+postsynaptic spike time is the somatic spike time.
 
 ## Netmorph receptor fields (`Simulation/NetmorphLIFCReceptor/Create`)
 

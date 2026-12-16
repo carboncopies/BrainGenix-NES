@@ -244,3 +244,21 @@ TEST_F(STDPTest, test_Nearest_TurningStdpOnLater) {
     Sim->RunFor(20.0f);
     EXPECT_NEAR(Weight(0, 1), W0 + ExpectedDw(15, 0), 1e-6f); // pre 10 is still the nearest earlier arrival
 }
+
+TEST_F(STDPTest, test_SwitchingToNearestLaterDoesNotReplayEarlierSpikes) {
+    Sim->STDPMode = Simulation::STDP_LEGACY;
+    Sim->STDP = false;
+    AddCells(2);
+    AddSynapse({0, 1});
+    Fire(0, {10});
+    Fire(1, {15});
+    Sim->RunFor(20.0f);
+    EXPECT_NEAR(Weight(0, 1), W0, 1e-6f);
+    Sim->SetSTDPMode(Simulation::STDP_NEAREST);
+    Sim->STDP = true;
+    Sim->RunFor(20.0f);
+    EXPECT_NEAR(Weight(0, 1), W0, 1e-6f); // the pair 10/15 came before the switch
+    Fire(1, {45});
+    Sim->RunFor(20.0f);
+    EXPECT_NEAR(Weight(0, 1), W0 + ExpectedDw(35, 0), 1e-6f); // pre 10 is still the latest arrival
+}
