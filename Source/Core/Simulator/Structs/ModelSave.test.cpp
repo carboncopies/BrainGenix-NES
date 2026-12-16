@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -77,6 +78,15 @@ struct ModelSaveTest : testing::Test {
         N.SlowAfterHyperpolarizationDecay_ms = 300.0f;
         N.AfterDepolarizationRise_ms = 20.0f;
         N.AfterDepolarizationDecay_ms = 200.0f;
+        // LIFCNeuronBase has no defaults: with a recovery time of 0 the
+        // adaptive threshold becomes NaN and the cell never fires. Fixed
+        // threshold at SpikeThreshold_mV here.
+        N.AdaptiveThresholdDiffPerSpike = 0.0f;
+        N.AdaptiveTresholdRecoveryTime_ms = 50.0f;
+        N.AdaptiveThresholdDiffPotential_mV = 0.0f;
+        N.AdaptiveThresholdFloor_mV = -50.0f;
+        N.AdaptiveThresholdFloorDeltaPerSpike_mV = 0.0f;
+        N.AdaptiveThresholdFloorRecoveryTime_ms = 100.0f;
         N.SomaCompartmentIDs.push_back(C.ID);
         EXPECT_GE(Sim.AddLIFCNeuron(N), 0);
         return C.ID;
@@ -193,4 +203,159 @@ TEST_F(ModelSaveTest, test_ModelSaveLoad_EditedAbstractedGroupSavedForAllMembers
     ASSERT_EQ(Loaded->LIFCReceptors.size(), 2u);
     EXPECT_NEAR(Loaded->LIFCReceptors.at(0)->Weight, 0.25f, 1e-6f);
     EXPECT_NEAR(Loaded->LIFCReceptors.at(1)->Weight, 0.25f, 1e-6f);
+}
+
+// ---------------------------------------------------------------------------
+// Added 2026-12-15: the simulated synaptic strength must not change through a
+// save & load, in grouped (use_abstracted_LIF_receptors, the default) and in
+// non-grouped mode. A group's simulated peak conductance is
+// weight * g_peak_sum_nS (LIFCReceptorData::Update_Conductance), and on load
+// a group's weight is rebuilt as the g_peak-weighted mean of the weights of
+// its receptors.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+//! Sum of weight * g_peak_sum_nS over the groups of one type from Src to Dst.
+float EffectivePeak_nS(BG::NES::Simulator::Simulation & Sim, int SrcNeuron, int DstNeuron,
+                       BG::NES::Simulator::Connections::NeurotransmitterType Type) {
+    float Sum = 0.0f;
+    for (auto & RData : Sim.LIFCReceptorDataVec) {
+        if (RData->SrcNeuronID == SrcNeuron && RData->DstNeuronID == DstNeuron && RData->Type() == Type) {
+            Sum += RData->weight * RData->g_peak_sum_nS;
+        }
+    }
+    return Sum;
+}
+
+//! Set the runtime weights of all groups of one type from Src to Dst, in
+//! order, as STDP would (it changes only LIFCReceptorData::weight).
+void SetGroupWeights(BG::NES::Simulator::Simulation & Sim, int SrcNeuron, int DstNeuron,
+                     BG::NES::Simulator::Connections::NeurotransmitterType Type,
+                     const std::vector<float> & Weights) {
+    size_t Idx = 0;
+    for (auto & RData : Sim.LIFCReceptorDataVec) {
+        if (RData->SrcNeuronID == SrcNeuron && RData->DstNeuronID == DstNeuron && RData->Type() == Type) {
+            ASSERT_LT(Idx, Weights.size());
+            RData->weight = Weights.at(Idx++);
+        }
+    }
+    ASSERT_EQ(Idx, Weights.size());
+}
+
+} // namespace
+
+struct ModelSaveModesTest : ModelSaveTest {
+    //! Two cells; 0 -> 1 has three AMPA receptors (g_peak 2, 3, 5 nS) and one
+    //! NMDA receptor (4 nS), each with its own build-time weight.
+    void BuildPair(BG::NES::Simulator::Simulation & Sim) {
+        using namespace BG::NES::Simulator;
+        int Comp0 = AddLIFCCell(Sim, 0);
+        int Comp1 = AddLIFCCell(Sim, 1);
+        AddLIFCReceptor(Sim, Comp0, Comp1, Connections::AMPA, 2.0f, 0.2f);
+        AddLIFCReceptor(Sim, Comp0, Comp1, Connections::AMPA, 3.0f, 0.4f);
+        AddLIFCReceptor(Sim, Comp0, Comp1, Connections::AMPA, 5.0f, 0.6f);
+        AddLIFCReceptor(Sim, Comp0, Comp1, Connections::NMDA, 4.0f, 0.3f);
+    }
+
+    std::unique_ptr<BG::NES::Simulator::Simulation> RoundTripInMode(const std::string & Name, bool LoadGrouped) {
+        EXPECT_TRUE(testSimulation->SaveModel(Name));
+        auto Loaded = std::make_unique<BG::NES::Simulator::Simulation>(&Logger);
+        Loaded->OwnerUsername = testSimulation->OwnerUsername;
+        Loaded->use_abstracted_LIF_receptors = LoadGrouped;
+        EXPECT_TRUE(Loaded->LoadModel(Name));
+        return Loaded;
+    }
+
+    //! Neuron 0 fires every 2 ms from 1 ms to 59 ms; returns neuron 1's spike times after 80 ms.
+    static std::vector<float> DriveAndRecord(BG::NES::Simulator::Simulation & Sim) {
+        for (float t = 1.0f; t < 60.0f; t += 2.0f) Sim.Neurons.at(0)->AddSpecificAPTime(t);
+        Sim.RunFor(80.0f);
+        return Sim.Neurons.at(1)->TAct_ms;
+    }
+};
+
+TEST_F(ModelSaveModesTest, test_ModelSaveLoad_GroupedEditKeepsSimulatedStrength) {
+    using namespace BG::NES::Simulator;
+    BuildPair(*testSimulation);
+    ASSERT_EQ(testSimulation->LIFCReceptorDataVec.size(), 2u); // one AMPA group, one NMDA group
+
+    SetGroupWeights(*testSimulation, 0, 1, Connections::AMPA, {0.9f}); // as after STDP
+    float AMPA_nS = EffectivePeak_nS(*testSimulation, 0, 1, Connections::AMPA);
+    float NMDA_nS = EffectivePeak_nS(*testSimulation, 0, 1, Connections::NMDA);
+    ASSERT_NEAR(AMPA_nS, 9.0f, 1e-5f);
+
+    auto Loaded = RoundTripInMode("modelsave-grouped-edit", true);
+    ASSERT_EQ(Loaded->LIFCReceptorDataVec.size(), 2u);
+    EXPECT_NEAR(FindWeight(*Loaded, 0, 1, Connections::AMPA), 0.9f, 1e-6f);
+    EXPECT_NEAR(EffectivePeak_nS(*Loaded, 0, 1, Connections::AMPA), AMPA_nS, 1e-5f);
+    EXPECT_NEAR(EffectivePeak_nS(*Loaded, 0, 1, Connections::NMDA), NMDA_nS, 1e-5f);
+}
+
+TEST_F(ModelSaveModesTest, test_ModelSaveLoad_NonGroupedKeepsEachReceptorWeight) {
+    using namespace BG::NES::Simulator;
+    testSimulation->use_abstracted_LIF_receptors = false;
+    BuildPair(*testSimulation);
+    ASSERT_EQ(testSimulation->LIFCReceptorDataVec.size(), 4u); // one group per receptor
+
+    SetGroupWeights(*testSimulation, 0, 1, Connections::AMPA, {0.1f, 0.7f, 0.95f}); // as after STDP
+    auto Loaded = RoundTripInMode("modelsave-nongrouped-edit", false);
+    ASSERT_EQ(Loaded->LIFCReceptorDataVec.size(), 4u);
+    ASSERT_EQ(Loaded->LIFCReceptors.size(), 4u);
+    EXPECT_NEAR(Loaded->LIFCReceptors.at(0)->Weight, 0.1f, 1e-6f);
+    EXPECT_NEAR(Loaded->LIFCReceptors.at(1)->Weight, 0.7f, 1e-6f);
+    EXPECT_NEAR(Loaded->LIFCReceptors.at(2)->Weight, 0.95f, 1e-6f);
+    EXPECT_NEAR(Loaded->LIFCReceptors.at(3)->Weight, 0.3f, 1e-6f); // NMDA, not edited
+    for (size_t i = 0; i < 4; i++) {
+        EXPECT_NEAR(Loaded->LIFCReceptorDataVec.at(i)->weight, testSimulation->LIFCReceptorDataVec.at(i)->weight, 1e-6f);
+    }
+}
+
+TEST_F(ModelSaveModesTest, test_ModelSaveLoad_GroupedToNonGroupedKeepsTotalStrength) {
+    using namespace BG::NES::Simulator;
+    BuildPair(*testSimulation);
+    SetGroupWeights(*testSimulation, 0, 1, Connections::AMPA, {0.8f});
+    float AMPA_nS = EffectivePeak_nS(*testSimulation, 0, 1, Connections::AMPA);
+
+    auto Loaded = RoundTripInMode("modelsave-grouped-to-nongrouped", false);
+    ASSERT_EQ(Loaded->LIFCReceptorDataVec.size(), 4u);
+    EXPECT_NEAR(EffectivePeak_nS(*Loaded, 0, 1, Connections::AMPA), AMPA_nS, 1e-5f);
+}
+
+TEST_F(ModelSaveModesTest, test_ModelSaveLoad_NonGroupedToGroupedKeepsTotalStrength) {
+    using namespace BG::NES::Simulator;
+    testSimulation->use_abstracted_LIF_receptors = false;
+    BuildPair(*testSimulation);
+    SetGroupWeights(*testSimulation, 0, 1, Connections::AMPA, {0.1f, 0.7f, 0.95f});
+    float AMPA_nS = EffectivePeak_nS(*testSimulation, 0, 1, Connections::AMPA);
+
+    auto Loaded = RoundTripInMode("modelsave-nongrouped-to-grouped", true);
+    ASSERT_EQ(Loaded->LIFCReceptorDataVec.size(), 2u);
+    EXPECT_NEAR(EffectivePeak_nS(*Loaded, 0, 1, Connections::AMPA), AMPA_nS, 1e-5f);
+}
+
+//! The same run before and after a save & load gives the same spikes.
+TEST_F(ModelSaveModesTest, test_ModelSaveLoad_SameSpikesGrouped) {
+    using namespace BG::NES::Simulator;
+    BuildPair(*testSimulation);
+    SetGroupWeights(*testSimulation, 0, 1, Connections::AMPA, {0.9f});
+    auto Loaded = RoundTripInMode("modelsave-spikes-grouped", true);
+
+    std::vector<float> Before = DriveAndRecord(*testSimulation);
+    std::vector<float> After = DriveAndRecord(*Loaded);
+    ASSERT_GT(Before.size(), 0u) << "neuron 1 must fire for this test to mean anything";
+    EXPECT_EQ(Before, After);
+}
+
+TEST_F(ModelSaveModesTest, test_ModelSaveLoad_SameSpikesNonGrouped) {
+    using namespace BG::NES::Simulator;
+    testSimulation->use_abstracted_LIF_receptors = false;
+    BuildPair(*testSimulation);
+    SetGroupWeights(*testSimulation, 0, 1, Connections::AMPA, {0.5f, 0.9f, 1.0f});
+    auto Loaded = RoundTripInMode("modelsave-spikes-nongrouped", false);
+
+    std::vector<float> Before = DriveAndRecord(*testSimulation);
+    std::vector<float> After = DriveAndRecord(*Loaded);
+    ASSERT_GT(Before.size(), 0u) << "neuron 1 must fire for this test to mean anything";
+    EXPECT_EQ(Before, After);
 }
