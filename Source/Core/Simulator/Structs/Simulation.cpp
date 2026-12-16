@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <cmath>
 #include <algorithm>
+#include <cstring>
 #include <set>
 
 #include <iostream>
@@ -399,52 +400,114 @@ std::string SaveLoadPrior::str() const {
     return s;
 }
 
-struct SaverInfo {
-    size_t SGMapSize = 0;
-    size_t SphereReferencesSize = 0;
-    size_t CylinderReferencesSize = 0;
-    size_t BoxReferencesSize = 0;
-    size_t BSSCCompartmentsSize = 0;
-    size_t ReceptorsSize = 0;
-    size_t NeuronsSize = 0;
-    size_t RegionsSize = 0;
-    size_t CircuitsSize = 0;
+std::string SaverInfo::str() const {
+    std::string s;
+    s += "SGMapSize: " + std::to_string(SGMapSize);
+    s += "\nSphereReferencesSize: " + std::to_string(SphereReferencesSize);
+    s += "\nCylinderReferencesSize: " + std::to_string(CylinderReferencesSize);
+    s += "\nBoxReferencesSize: " + std::to_string(BoxReferencesSize);
+    s += "\nBSSCCompartmentsSize: " + std::to_string(BSSCCompartmentsSize);
+    s += "\nReceptorsSize: " + std::to_string(ReceptorsSize);
+    s += "\nNeuronsSize: " + std::to_string(NeuronsSize);
+    s += "\nRegionsSize: " + std::to_string(RegionsSize);
+    s += "\nCircuitsSize: " + std::to_string(CircuitsSize);
+    s += '\n';
+    return s;
+}
 
-    std::string str() const {
-        std::string s;
-        s += "SGMapSize: " + std::to_string(SGMapSize);
-        s += "\nSphereReferencesSize: " + std::to_string(SphereReferencesSize);
-        s += "\nCylinderReferencesSize: " + std::to_string(CylinderReferencesSize);
-        s += "\nBoxReferencesSize: " + std::to_string(BoxReferencesSize);
-        s += "\nBSSCCompartmentsSize: " + std::to_string(BSSCCompartmentsSize);
-        s += "\nReceptorsSize: " + std::to_string(ReceptorsSize);
-        s += "\nNeuronsSize: " + std::to_string(NeuronsSize);
-        s += "\nRegionsSize: " + std::to_string(RegionsSize);
-        s += "\nCircuitsSize: " + std::to_string(CircuitsSize);
-        s += '\n';
-        return s;
+std::string SaverGeometry::str() const {
+    std::string s;
+    s += "(Typ: "+std::to_string((int) Type);
+    s += ",Idx: "+std::to_string(Idx);
+    s += ") ";
+    return s;
+}
+
+void Simulation::SetNeuronOrigin(int _NeuronID, const NeuronOrigin& _Origin) {
+    if (_NeuronID < 0) return;
+    if (NeuronOrigins.size() <= size_t(_NeuronID)) NeuronOrigins.resize(_NeuronID + 1);
+    NeuronOrigins[_NeuronID] = _Origin;
+}
+
+void Simulation::SetCompartmentParent(int _CompartmentID, int _ParentID) {
+    if (_CompartmentID < 0) return;
+    if (CompartmentParentIDs.size() <= size_t(_CompartmentID)) CompartmentParentIDs.resize(_CompartmentID + 1, -1);
+    CompartmentParentIDs[_CompartmentID] = _ParentID;
+}
+
+/**
+ * Writes the start of a model file: the version 1 header, or for version 0
+ * the SaveLoadPrior (neuron class only).
+ */
+static void WriteModelFileStart(std::fstream& _File, uint32_t _FormatVersion, SimulationNeuronClass _Class, uint32_t _Flags) {
+    if (_FormatVersion == 0) {
+        SaveLoadPrior Prior;
+        Prior.SimNeuronClass = _Class;
+        _File.write((char*)&Prior, sizeof(Prior));
+        return;
     }
-};
+    ModelFileHeader Header;
+    Header.SimNeuronClass = int32_t(_Class);
+    Header.Flags = _Flags;
+    _File.write((char*)&Header, sizeof(Header));
+}
 
-struct SaverGeometry {
-    Geometries::GeometryShapeEnum Type; // Sphere, Cylinder or Box
-    size_t Idx;             // Index within the type-specific list
-    SaverGeometry() {}
-    SaverGeometry(Geometries::GeometryShapeEnum _Type, size_t _Idx): Type(_Type), Idx(_Idx) {}
+/**
+ * Version 1 sections after the circuits: neuron records, compartment
+ * parents, and the string table they refer to.
+ */
+static void WriteModelFileExtension(std::fstream& _File, const Simulation& _Sim, size_t _NumCompartments) {
+    const size_t NumNeurons = _Sim.Neurons.size();
+    std::string Strings;
+    auto AddString = [&Strings](const std::string& _S, uint32_t& _Offset, uint32_t& _Size) {
+        _Offset = uint32_t(Strings.size());
+        _Size = uint32_t(_S.size());
+        Strings += _S;
+    };
 
-    std::string str() const {
-        std::string s;
-        s += "(Typ: "+std::to_string((int) Type);
-        s += ",Idx: "+std::to_string(Idx);
-        s += ") ";
-        return s;
+    // Region of each neuron: the first region whose circuit lists it.
+    std::vector<int32_t> RegionOfNeuron(NumNeurons, -1);
+    for (const auto& RegionPtr : _Sim.Regions) {
+        if (!RegionPtr) continue;
+        int CircuitID = RegionPtr->CircuitID;
+        if ((CircuitID < 0) || (size_t(CircuitID) >= _Sim.NeuralCircuits.size()) || !_Sim.NeuralCircuits[CircuitID]) continue;
+        for (int NeuronID : _Sim.NeuralCircuits[CircuitID]->NeuronIDs) {
+            if ((NeuronID >= 0) && (size_t(NeuronID) < NumNeurons) && (RegionOfNeuron[NeuronID] < 0)) {
+                RegionOfNeuron[NeuronID] = RegionPtr->ID;
+            }
+        }
     }
-};
+
+    std::vector<NeuronInfoRecord> Records(NumNeurons);
+    for (size_t i = 0; i < NumNeurons; i++) {
+        NeuronInfoRecord& R = Records[i];
+        R.RegionID = RegionOfNeuron[i];
+        if (i < _Sim.NeuronOrigins.size()) {
+            const NeuronOrigin& O = _Sim.NeuronOrigins[i];
+            R.NetmorphIndex = O.NetmorphIndex;
+            AddString(O.NetmorphLabel, R.LabelOffset, R.LabelSize);
+            AddString(O.MorphologicalType, R.MorphologicalTypeOffset, R.MorphologicalTypeSize);
+        }
+    }
+    _File.write((char*)Records.data(), sizeof(NeuronInfoRecord)*Records.size());
+
+    std::vector<int32_t> Parents(_NumCompartments, -1);
+    for (size_t i = 0; (i < _NumCompartments) && (i < _Sim.CompartmentParentIDs.size()); i++) {
+        Parents[i] = _Sim.CompartmentParentIDs[i];
+    }
+    _File.write((char*)Parents.data(), sizeof(int32_t)*Parents.size());
+
+    uint64_t StringsSize = Strings.size();
+    _File.write((char*)&StringsSize, sizeof(StringsSize));
+    _File.write(Strings.data(), Strings.size());
+}
 
 class Saver {
 protected:
     std::string Name_;
     SaveLoadPrior _SaveLoadPrior;
+    uint32_t FormatVersion_ = ModelFileVersion;
+    Simulation* Sim_ = nullptr;
     SaverInfo _SaverInfo;
     std::vector<SaverGeometry> SGMap; // Vector indices follow those in Collection.Geometries.
     std::vector<Geometries::Sphere*> SphereReferences;
@@ -457,7 +520,7 @@ protected:
     std::vector<std::unique_ptr<CoreStructs::NeuralCircuit>>* RefToNeuralCircuits;
 
 public:
-    Saver(const std::string& _Name, SimulationNeuronClass _SimNeuronClass): Name_(_Name) {
+    Saver(const std::string& _Name, SimulationNeuronClass _SimNeuronClass, uint32_t _FormatVersion): Name_(_Name), FormatVersion_(_FormatVersion) {
         _SaveLoadPrior.SimNeuronClass = _SimNeuronClass;
     }
 
@@ -491,6 +554,7 @@ public:
     }
 
     bool Prepare(Simulation* Sim) {
+        Sim_ = Sim;
         // Prepare to save shapes.
         for (size_t i = 0; i < Sim->Collection.Size(); i++) {
             switch (Sim->Collection.GetShapeType(i)) {
@@ -529,7 +593,8 @@ public:
     }
 
     bool Save() {
-        /** Save file structure is:
+        /** Save file structure is (Docs/SaveModel.md):
+         *  0. ModelFileHeader (version 0: SaveLoadPrior)
          *  1. SaverInfo
          *  2. SaverGeometry[] (SaverInfo.SGMapSize elements)
          *  3. Geometries::SphereBase[] (SaverInfo.SphereReferencesSize elements)
@@ -542,6 +607,10 @@ public:
          *  10. circuitdata_sizes[] (SaverInfo.CircuitsSize.elements)
          *  11. concatenated SCNeuronStruct::GetFlat()->data() (SaverInfo.NeuronsSize variable size chunks)
          *  12. concatenated NeuralCircuit::GetFlat()->data() (SaverInfo.CircuitsSize variable size chunks)
+         *  Version 1 only:
+         *  13. NeuronInfoRecord[] (SaverInfo.NeuronsSize elements)
+         *  14. int32_t parent compartment ID[] (SaverInfo.BSSCCompartmentsSize elements)
+         *  15. uint64_t string table size, then the string table
          */
         auto SaveFile = std::fstream(Name_, std::ios::out | std::ios::binary);
         _SaverInfo.SGMapSize = SGMap.size();
@@ -554,7 +623,7 @@ public:
         _SaverInfo.RegionsSize = RefToRegions->size();
         _SaverInfo.CircuitsSize = RefToNeuralCircuits->size();
 
-        SaveFile.write((char*)&_SaveLoadPrior, sizeof(_SaveLoadPrior));
+        WriteModelFileStart(SaveFile, FormatVersion_, _SaveLoadPrior.SimNeuronClass, 0);
         SaveFile.write((char*)&_SaverInfo, sizeof(_SaverInfo));
         SaveFile.write((char*)SGMap.data(), sizeof(SaverGeometry)*SGMap.size());
         for (auto& ptr : SphereReferences) {
@@ -622,6 +691,10 @@ public:
             SaveFile.write((char*)circuitdata_list.at(i).get(), circuitdata_sizes.at(i));
         }
 
+        if (FormatVersion_ >= 1) {
+            WriteModelFileExtension(SaveFile, *Sim_, RefToCompartments->size());
+        }
+
         SaveFile.close();
         return SaveFile.good();
     }
@@ -631,6 +704,8 @@ class LIFCSaver {
 protected:
     std::string Name_;
     SaveLoadPrior _SaveLoadPrior;
+    uint32_t FormatVersion_ = ModelFileVersion;
+    Simulation* Sim_ = nullptr;
     SaverInfo _SaverInfo;
     std::vector<SaverGeometry> SGMap; // Vector indices follow those in Collection.Geometries.
     std::vector<Geometries::Sphere*> SphereReferences;
@@ -644,7 +719,7 @@ protected:
     std::vector<std::unique_ptr<CoreStructs::NeuralCircuit>>* RefToNeuralCircuits;
 
 public:
-    LIFCSaver(const std::string& _Name, SimulationNeuronClass _SimNeuronClass): Name_(_Name) {
+    LIFCSaver(const std::string& _Name, SimulationNeuronClass _SimNeuronClass, uint32_t _FormatVersion): Name_(_Name), FormatVersion_(_FormatVersion) {
         _SaveLoadPrior.SimNeuronClass = _SimNeuronClass;
     }
 
@@ -681,6 +756,7 @@ public:
     }
 
     bool Prepare(Simulation* Sim) {
+        Sim_ = Sim;
         // Prepare to save shapes.
         for (size_t i = 0; i < Sim->Collection.Size(); i++) {
             switch (Sim->Collection.GetShapeType(i)) {
@@ -720,7 +796,8 @@ public:
     }
 
     bool Save() {
-        /** Save file structure is:
+        /** Save file structure is (Docs/SaveModel.md):
+         *  0. ModelFileHeader (version 0: SaveLoadPrior)
          *  1. SaverInfo
          *  2. SaverGeometry[] (SaverInfo.SGMapSize elements)
          *  3. Geometries::SphereBase[] (SaverInfo.SphereReferencesSize elements)
@@ -733,6 +810,10 @@ public:
          *  10. circuitdata_sizes[] (SaverInfo.CircuitsSize.elements)
          *  11. concatenated LIFCNeuronStruct::GetFlat()->data() (SaverInfo.NeuronsSize variable size chunks)
          *  12. concatenated NeuralCircuit::GetFlat()->data() (SaverInfo.CircuitsSize variable size chunks)
+         *  Version 1 only:
+         *  13. NeuronInfoRecord[] (SaverInfo.NeuronsSize elements)
+         *  14. int32_t parent compartment ID[] (SaverInfo.BSSCCompartmentsSize elements)
+         *  15. uint64_t string table size, then the string table
          */
         auto SaveFile = std::fstream(Name_, std::ios::out | std::ios::binary);
         _SaverInfo.SGMapSize = SGMap.size();
@@ -745,7 +826,8 @@ public:
         _SaverInfo.RegionsSize = RefToRegions->size();
         _SaverInfo.CircuitsSize = RefToNeuralCircuits->size();
 
-        SaveFile.write((char*)&_SaveLoadPrior, sizeof(_SaveLoadPrior));
+        WriteModelFileStart(SaveFile, FormatVersion_, _SaveLoadPrior.SimNeuronClass,
+                            Sim_->use_abstracted_LIF_receptors ? ModelFileFlagGroupedReceptors : 0);
         SaveFile.write((char*)&_SaverInfo, sizeof(_SaverInfo));
         SaveFile.write((char*)SGMap.data(), sizeof(SaverGeometry)*SGMap.size());
         for (auto& ptr : SphereReferences) {
@@ -838,6 +920,10 @@ public:
 
         for (size_t i = 0; i < circuitdata_list.size(); i++) {
             SaveFile.write((char*)circuitdata_list.at(i).get(), circuitdata_sizes.at(i));
+        }
+
+        if (FormatVersion_ >= 1) {
+            WriteModelFileExtension(SaveFile, *Sim_, RefToCompartments->size());
         }
 
         SaveFile.close();
@@ -997,17 +1083,22 @@ public:
  * Save neuronal circuit specifications to file.
  */
 bool Simulation::SaveModel(const std::string& Name) {
+    return SaveModel(Name, ModelFileVersion);
+}
+
+bool Simulation::SaveModel(const std::string& Name, uint32_t FormatVersion) {
+    if (FormatVersion > ModelFileVersion) return false;
     std::error_code Error;
     if (Util::Storage::CreateDirectories(OwnerUsername, "Models/", Error).empty()) {
         return false;
     }
     std::string ModelPath = ResolvePath(std::string("Models/") + Name);
     if (SimNeuronClass == LIFCNEURONS) {
-        LIFCSaver _Saver(ModelPath, SimNeuronClass);
+        LIFCSaver _Saver(ModelPath, SimNeuronClass, FormatVersion);
         if (!_Saver.Prepare(this)) return false;
         return _Saver.Save();
     } else {
-        Saver _Saver(ModelPath, SimNeuronClass);
+        Saver _Saver(ModelPath, SimNeuronClass, FormatVersion);
         if (!_Saver.Prepare(this)) return false;
         return _Saver.Save();
     }
@@ -1024,12 +1115,45 @@ bool Simulation::LoadModel(const std::string& Name) {
         ModelPath = ResolvePath(std::string("Models/") + Name);
     }
     std::fstream LoadFile = std::fstream(ModelPath, std::ios::in | std::ios::binary);
-    // 0. SaveLoadPrior
-    LoadFile.read((char*)&_SaveLoadPrior, sizeof(_SaveLoadPrior));
+    if (!LoadFile.is_open()) return false;
+
+    // 0. ModelFileHeader (version 1 and later) or SaveLoadPrior (version 0).
+    //    A version 0 file starts with the neuron class, never with "NESM".
+    uint32_t FormatVersion = 0;
+    uint32_t FileFlags = 0;
+    char Start[4] = {0, 0, 0, 0};
+    LoadFile.read(Start, sizeof(Start));
+    if (std::equal(Start, Start + 4, ModelFileMagic)) {
+        ModelFileHeader Header;
+        LoadFile.seekg(0);
+        LoadFile.read((char*)&Header, sizeof(Header));
+        if (!LoadFile.good() || (Header.Version < 1) || (Header.HeaderSize < sizeof(ModelFileHeader))) {
+            Logger_->Log("Error: Model file header is not valid: " + ModelPath, 7);
+            return false;
+        }
+        if (Header.Version > ModelFileVersion) {
+            Logger_->Log("Error: Model file version " + std::to_string(Header.Version) + " is newer than this NES reads (" + std::to_string(ModelFileVersion) + "): " + ModelPath, 7);
+            return false;
+        }
+        LoadFile.seekg(Header.HeaderSize); // skip header fields of a later minor change
+        FormatVersion = Header.Version;
+        FileFlags = Header.Flags;
+        _SaveLoadPrior.SimNeuronClass = SimulationNeuronClass(Header.SimNeuronClass);
+    } else {
+        static_assert(sizeof(SaveLoadPrior) == sizeof(Start), "SaveLoadPrior must be the 4-byte neuron class");
+        std::memcpy(&_SaveLoadPrior, Start, sizeof(Start));
+    }
+    (void)FileFlags; // Informational: loading keeps the simulation's own grouping setting.
+    NeuronOrigins.clear();
+    CompartmentParentIDs.clear();
+    size_t FileNeurons = 0;
+    size_t FileCompartments = 0;
 
     if (_SaveLoadPrior.SimNeuronClass == LIFCNEURONS) {
         LIFCLoader _Loader(LoadFile, Name, _SaveLoadPrior);
         if (!_Loader.Load()) return false;
+        FileNeurons = _Loader._SaverInfo.NeuronsSize;
+        FileCompartments = _Loader._SaverInfo.BSSCCompartmentsSize;
 
         // Reset and instantiate shapes.
         Collection.Geometries.clear();
@@ -1107,6 +1231,8 @@ bool Simulation::LoadModel(const std::string& Name) {
     } else {
         Loader _Loader(LoadFile, Name, _SaveLoadPrior);
         if (!_Loader.Load()) return false;
+        FileNeurons = _Loader._SaverInfo.NeuronsSize;
+        FileCompartments = _Loader._SaverInfo.BSSCCompartmentsSize;
 
         // Reset and instantiate shapes.
         Collection.Geometries.clear();
@@ -1180,6 +1306,37 @@ bool Simulation::LoadModel(const std::string& Name) {
             offset += _Loader.circuitdata_sizes.get()[i];
         }
 
+    }
+
+    // 13.-15. Version 1: neuron records, compartment parents, string table.
+    if (FormatVersion >= 1) {
+        std::vector<NeuronInfoRecord> Records(FileNeurons);
+        LoadFile.read((char*)Records.data(), sizeof(NeuronInfoRecord)*Records.size());
+        std::vector<int32_t> Parents(FileCompartments);
+        LoadFile.read((char*)Parents.data(), sizeof(int32_t)*Parents.size());
+        uint64_t StringsSize = 0;
+        LoadFile.read((char*)&StringsSize, sizeof(StringsSize));
+        if (!LoadFile.good() || (StringsSize > (uint64_t(1) << 32))) {
+            Logger_->Log("Error: Model file is truncated or damaged after the circuits: " + ModelPath, 7);
+            return false;
+        }
+        std::string Strings(StringsSize, '\0');
+        LoadFile.read(Strings.data(), StringsSize);
+        if (!LoadFile.good()) {
+            Logger_->Log("Error: Model file string table is truncated: " + ModelPath, 7);
+            return false;
+        }
+        auto GetString = [&Strings](uint32_t _Offset, uint32_t _Size) -> std::string {
+            if ((uint64_t(_Offset) + _Size) > Strings.size()) return std::string();
+            return Strings.substr(_Offset, _Size);
+        };
+        NeuronOrigins.resize(FileNeurons);
+        for (size_t i = 0; i < FileNeurons; i++) {
+            NeuronOrigins[i].NetmorphIndex = Records[i].NetmorphIndex;
+            NeuronOrigins[i].NetmorphLabel = GetString(Records[i].LabelOffset, Records[i].LabelSize);
+            NeuronOrigins[i].MorphologicalType = GetString(Records[i].MorphologicalTypeOffset, Records[i].MorphologicalTypeSize);
+        }
+        CompartmentParentIDs.assign(Parents.begin(), Parents.end());
     }
 
     Show();
