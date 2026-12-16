@@ -21,6 +21,8 @@
 #include <Netmorph/NetmorphManagerThread.h>
 #include <Util/StoragePaths.h>
 #include <Util/Blender.h>
+#include <Util/Metadata.h>
+#include <Util/SHA256.h>
 
 
 namespace BG {
@@ -261,6 +263,18 @@ std::string NetmorphRPCInterface::NetmorphStartSimulation(std::string _JSONReque
         return Handle.ErrResponse();
     }
 
+    // Optional metadata (Docs/Metadata.md): checked before anything is created.
+    nlohmann::json ClientContext, UserFields;
+    bool CellTypesFromRegions = false;
+    std::string MetadataWhy;
+    if (!Util::Metadata::ParseCreateRequest(Handle.ReqJSON(), ClientContext, UserFields, CellTypesFromRegions, MetadataWhy)) {
+        Logger_->Log("Netmorph/StartSimulation refused: " + MetadataWhy, 7);
+        nlohmann::json ResponseJSON;
+        ResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusInvalidParametersPassed);
+        ResponseJSON["Error"] = MetadataWhy;
+        return Handle.ResponseAndStoreRequest(ResponseJSON, false);
+    }
+
     // .blend output needs this server's own Blender; refuse early, with the
     // setup steps, if there is none. (The model's blender_exec_path is never used.)
     std::string BlenderWhy;
@@ -325,6 +339,47 @@ std::string NetmorphRPCInterface::NetmorphStartSimulation(std::string _JSONReque
             }
         }
     }
+    // The output's metadata and the model it was grown from.
+    Simulation* Sim = Handle.Sim();
+    std::string Owner = Util::Storage::SanitizeUsername(Sim->OwnerUsername);
+    {
+        nlohmann::json Doc = Util::Metadata::NewDocument(Util::Metadata::Kind::NetmorphOutput, UUID, Owner, Handle.RequestUsername());
+        nlohmann::json& Nes = Doc["nes"];
+        Nes["outcome"] = "Running";
+        Nes["neuron_class"] = (Sim->SimNeuronClass == LIFCNEURONS) ? "LIFC" : "SC";
+        Nes["model_sha256"] = Util::SHA256Hex(Params->ModelContent);
+        int64_t Seed = 0;
+        if (Util::Metadata::ModelRandomSeed(Params->ModelContent, Seed)) {
+            Nes["random_seed"] = Seed;
+        }
+        Doc["client"] = ClientContext;
+        Doc["user"] = UserFields;
+        nlohmann::json Links = Sim->Links();
+        Links.erase("netmorph_output"); // that would be an earlier run's
+        Doc["links"] = Links;
+
+        std::ofstream ModelFile(NetmorphOutputPath + "/model.netmorph", std::ios::trunc);
+        ModelFile << Params->ModelContent;
+        ModelFile.close();
+
+        std::string MetadataPath = (std::filesystem::path(NetmorphOutputPath) / "metadata.json").string();
+        if (Util::Metadata::Update(MetadataPath, [&](nlohmann::json& _D) { _D = Doc; return true; })) {
+            Params->MetadataPath = MetadataPath;
+        } else {
+            Logger_->Log("Netmorph/StartSimulation: could not write " + MetadataPath, 7);
+            Params->MetadataPath.clear();
+        }
+        Params->StartedAt = std::chrono::steady_clock::now();
+        Params->CellTypesFromRegions = CellTypesFromRegions;
+        Params->RegionNeuronCounts.clear();
+
+        std::lock_guard<std::mutex> Lock(Sim->MetadataMtx);
+        Sim->NetmorphOutputID = UUID;
+        if (UserFields.contains("cell_types")) {
+            Sim->CellTypes = UserFields["cell_types"];
+        }
+    }
+
     Params->State = Netmorph_REQUESTED;
     TrackActiveOutput(UUID, Handle.SimRef());
 
@@ -337,6 +392,8 @@ std::string NetmorphRPCInterface::NetmorphStartSimulation(std::string _JSONReque
     nlohmann::json ResponseJSON;
     ResponseJSON["StatusCode"] = Handle.GetStatus();
     ResponseJSON["NetmorphOutputDirectory"] = Handle.Sim()->NetmorphParams->OutputDirectory;
+    ResponseJSON["NetmorphOutputID"] = UUID;
+    ResponseJSON["SimulationUUID"] = Handle.Sim()->UUID;
     ResponseJSON["NetmorphStatus"] = Status;
     return Handle.ResponseAndStoreRequest(ResponseJSON);
 }

@@ -128,9 +128,15 @@ set(MAIN_SOURCES
   ${SRC_DIR}/Core/Util/StoragePaths.cpp
   ${SRC_DIR}/Core/Util/Blender.cpp
   ${SRC_DIR}/Core/Util/StoragePaths.h
+  ${SRC_DIR}/Core/Util/Metadata.cpp
+  ${SRC_DIR}/Core/Util/Metadata.h
+  ${SRC_DIR}/Core/Util/SHA256.cpp
+  ${SRC_DIR}/Core/Util/SHA256.h
 
   ${SRC_DIR}/Core/Management/ManagementRPCInterface.cpp
   ${SRC_DIR}/Core/Management/ManagementRPCInterface.h
+  ${SRC_DIR}/Core/Management/StorageRPCInterface.cpp
+  ${SRC_DIR}/Core/Management/StorageRPCInterface.h
 
 
 
@@ -306,6 +312,7 @@ set(UNITTEST_SOURCES
   ${SRC_DIR}/Core/Simulator/LIFCompartmental/LIFCNeuron.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/STDP.test.cpp
   ${SRC_DIR}/Core/Netmorph/NetmorphConversion.test.cpp
+  ${SRC_DIR}/Core/Util/Metadata.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/SynTrQuantalRelease.test.cpp
 )
 # Deactivated (2026-12-15) because they no longer compile: written for the

@@ -19,6 +19,7 @@
 #include <VSDA/EM/NeuroglancerConversionPool/NeuroglancerConverter.h>
 #include <VSDA/EM/NeuroglancerConversionPool/IgneousPipeline.h>
 #include <Util/StoragePaths.h>
+#include <Util/Metadata.h>
 
 
 
@@ -77,6 +78,9 @@ bool ExecuteConversionOperation(BG::Common::Logger::LoggingSystem* _Logger, Simu
     MicroscopeParameters* Params = &_Simulation->VSDAData_->Params_;
     ScanRegion* BaseRegion = &_Simulation->VSDAData_->Regions_[_Simulation->VSDAData_->ActiveRegionID_];
 
+
+    std::string MetadataCreated = Util::Metadata::NowUTC();
+    auto ConversionStart = std::chrono::steady_clock::now();
 
     // Stage 0: Firstly, we're going to create the dataset path for this conversion output 
     // Create our new dataset path, and create the directory for the output
@@ -342,6 +346,28 @@ bool ExecuteConversionOperation(BG::Common::Logger::LoggingSystem* _Logger, Simu
 
     _Logger->Log("Generated Neuroglancer Dataset At Path " + BasePath, 5);
     BaseRegion->NeuroglancerDatasetHandle_ = UUID;
+
+    // The dataset's metadata (Docs/Metadata.md), with links to its renders.
+    {
+        std::string Owner = Util::Storage::SanitizeUsername(_Simulation->OwnerUsername);
+        nlohmann::json Doc = Util::Metadata::NewDocument(Util::Metadata::Kind::NeuroglancerDataset, UUID, Owner, _Simulation->OwnerUsername);
+        nlohmann::json& Nes = Doc["nes"];
+        Nes["created"] = MetadataCreated;
+        Nes["finished"] = Util::Metadata::NowUTC();
+        Nes["outcome"] = "Done";
+        Nes["run_time_s"] = std::round(std::chrono::duration<double>(std::chrono::steady_clock::now() - ConversionStart).count() * 10.0) / 10.0;
+        Nes["segmentation"] = bool(Params->GenerateSegmentation);
+        Nes["meshes"] = bool(Params->GenerateMeshes && Params->GenerateSegmentation);
+        Util::Metadata::SetFileCounts(Nes, BasePath);
+        nlohmann::json Links = _Simulation->Links();
+        Links["renders"] = _Simulation->UUID;
+        Links["region"] = _Simulation->VSDAData_->ActiveRegionID_;
+        Doc["links"] = Links;
+        std::string MetadataPath = BasePath + "metadata.json";
+        if (!Util::Metadata::Update(MetadataPath, [&](nlohmann::json& _D) { _D = Doc; return true; })) {
+            _Logger->Log("Could not write " + MetadataPath, 7);
+        }
+    }
 
     _Simulation->VSDAData_->State_ = VSDA_RENDER_DONE;
 

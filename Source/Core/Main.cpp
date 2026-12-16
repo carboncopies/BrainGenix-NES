@@ -48,6 +48,7 @@ int main(int NumArguments, char** ArgumentValues) {
     BG::NES::Simulator::VSDA::VSDARPCInterface VSDARPCInterface(&Logger, &APIManager, SimulationRPCInterface.GetSimulationVectorPtr());
     BG::NES::Simulator::NetmorphRPCInterface   NetmorphRPCInterface(&Logger, SimulationRPCInterface.GetSimulationVectorPtr(), &APIManager);
     BG::NES::Management::ManagementRPCInterface ManagementRPCInterface(&Logger, &SystemConfiguration, SimulationRPCInterface.GetSimulationVectorPtr(), &NetmorphRPCInterface, &APIManager);
+    BG::NES::Management::StorageRPCInterface StorageRPCInterface(&Logger, SimulationRPCInterface.GetSimulationVectorPtr(), &NetmorphRPCInterface, &APIManager);
 
     // All routes are registered: start serving requests.
     APIManager.Start();
