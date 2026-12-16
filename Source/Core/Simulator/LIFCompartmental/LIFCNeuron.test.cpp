@@ -3,7 +3,8 @@
 //=================================================================//
 
 /*
-     Description: Unit tests for the LIFC neuron's adaptive threshold settings.
+     Description: Unit tests for the LIFC neuron's adaptive threshold settings and
+                  the parameter checks of LIFC neurons and receptors.
      Additional Notes: None
      Date Created: 2026-12-16
 */
@@ -20,6 +21,7 @@
 
 #include <BG/Common/Logger/Logger.h>
 #include <Simulator/Structs/Simulation.h>
+#include <Simulator/LIFCompartmental/LIFCNeuron.h>
 #include <Simulator/Structs/RecordingElectrode.h>
 #include <Simulator/Structs/CalciumImaging.h>
 #include <Util/StoragePaths.h>
@@ -175,4 +177,146 @@ TEST_F(LIFCAdaptiveThresholdSimTest, test_FiresWithAdaptiveThresholdOffAndZeroRe
     Off.AdaptiveThresholdFloorRecoveryTime_ms = 0.0f;
     ASSERT_EQ(Off.AdaptiveThresholdError(), "");
     EXPECT_FALSE(Cell1Spikes(Off).empty());
+}
+
+// ---- Parameter checks (2026-12-16) ----
+
+namespace {
+
+//! Parameters that pass all checks: kernels set, fatigue and ADP resource on.
+CoreStructs::LIFCNeuronBase ValidParameters() {
+    CoreStructs::LIFCNeuronBase N = AdaptiveOn();
+    N.FastAfterHyperpolarizationRise_ms = 2.5f;
+    N.FastAfterHyperpolarizationDecay_ms = 30.0f;
+    N.SlowAfterHyperpolarizationRise_ms = 30.0f;
+    N.SlowAfterHyperpolarizationDecay_ms = 300.0f;
+    N.AfterDepolarizationRise_ms = 20.0f;
+    N.AfterDepolarizationDecay_ms = 200.0f;
+    N.FatigueThreshold = 300.0f;
+    N.FatigueRecoveryTime_ms = 1000.0f;
+    N.AfterDepolarizationSaturationModel = CoreStructs::ADPRESOURCE;
+    N.AfterDepolarizationRecoveryTime_ms = 300.0f;
+    return N;
+}
+
+} // namespace
+
+TEST(LIFCNeuronParameters, test_ValidParametersPass) {
+    EXPECT_EQ(ValidParameters().ParameterError(), "");
+}
+
+TEST(LIFCNeuronParameters, test_IncludesAdaptiveThresholdCheck) {
+    auto N = ValidParameters();
+    N.AdaptiveTresholdRecoveryTime_ms = 0.0f;
+    EXPECT_NE(N.ParameterError(), "");
+}
+
+TEST(LIFCNeuronParameters, test_FatigueCapNeedsRecoveryTime) {
+    auto N = ValidParameters();
+    N.FatigueRecoveryTime_ms = 0.0f;
+    EXPECT_NE(N.ParameterError(), "");
+    N.FatigueThreshold = 0.0f; // cap off: the recovery time is not used
+    EXPECT_EQ(N.ParameterError(), "");
+}
+
+TEST(LIFCNeuronParameters, test_ADPResourceModelNeedsRecoveryTime) {
+    auto N = ValidParameters();
+    N.AfterDepolarizationRecoveryTime_ms = 0.0f;
+    EXPECT_NE(N.ParameterError(), "");
+    N.AfterDepolarizationSaturationModel = CoreStructs::ADPCLIP; // not used by the clip model
+    EXPECT_EQ(N.ParameterError(), "");
+}
+
+TEST(LIFCNeuronParameters, test_KernelTimesMustBePositiveAndDiffer) {
+    auto N = ValidParameters();
+    N.FastAfterHyperpolarizationDecay_ms = N.FastAfterHyperpolarizationRise_ms;
+    EXPECT_NE(N.ParameterError(), "");
+    N = ValidParameters();
+    N.SlowAfterHyperpolarizationRise_ms = 0.0f;
+    EXPECT_NE(N.ParameterError(), "");
+    N = ValidParameters();
+    N.AfterDepolarizationDecay_ms = NAN;
+    EXPECT_NE(N.ParameterError(), "");
+}
+
+TEST_F(LIFCAdaptiveThresholdSimTest, test_NeuronWithEqualKernelTimesIsRefusedWithoutException) {
+    auto Bad = ValidParameters();
+    auto & S = Sim->Collection.AddSphere(Geometries::Vec3D(0.0f, 0.0f, 0.0f), 5.0f);
+    Compartments::LIFC C;
+    C.ShapeID = S.ID;
+    ASSERT_GE(Sim->AddLIFCCompartment(C), 0);
+    CoreStructs::LIFCNeuronStruct N{};
+    static_cast<CoreStructs::LIFCNeuronBase&>(N) = Bad;
+    N.AfterDepolarizationDecay_ms = N.AfterDepolarizationRise_ms;
+    N.SomaCompartmentIDs.push_back(C.ID);
+    EXPECT_EQ(Sim->AddLIFCNeuron(N), -1);
+    EXPECT_TRUE(Sim->Neurons.empty());
+}
+
+struct LIFCReceptorCheckTest : LIFCAdaptiveThresholdSimTest {
+    Connections::LIFCReceptor Receptor(int Src, int Dst) {
+        Connections::LIFCReceptor R;
+        R.SourceCompartmentID = Src;
+        R.DestinationCompartmentID = Dst;
+        R.Neurotransmitter = Connections::AMPA;
+        R.PeakConductance_nS = 1.0f;
+        R.Weight = 0.5f;
+        R.PSPRise_ms = 1.0f;
+        R.PSPDecay_ms = 5.0f;
+        return R;
+    }
+};
+
+TEST_F(LIFCReceptorCheckTest, test_RefusedReceptorLeavesNoRecord) {
+    int Comp0 = AddCell(0, AdaptiveOn());
+    int Comp1 = AddCell(1, AdaptiveOn());
+    auto Bad = Receptor(Comp0, 999); // no neuron has compartment 999
+    EXPECT_EQ(Sim->AddLIFCReceptor(Bad), -1);
+    EXPECT_TRUE(Sim->LIFCReceptors.empty());
+    EXPECT_TRUE(Sim->LIFCReceptorDataVec.empty());
+    auto Good = Receptor(Comp0, Comp1);
+    EXPECT_EQ(Sim->AddLIFCReceptor(Good), 0); // IDs stay contiguous
+    EXPECT_EQ(Sim->LIFCReceptors.size(), 1u);
+}
+
+TEST_F(LIFCReceptorCheckTest, test_EqualPSPTimesRefusedInBothModes) {
+    for (bool Grouped : {true, false}) {
+        Sim = std::make_unique<Simulation>(&Logger);
+        Sim->OwnerUsername = "lifc-neuron-test";
+        Sim->use_abstracted_LIF_receptors = Grouped;
+        int Comp0 = AddCell(0, AdaptiveOn());
+        int Comp1 = AddCell(1, AdaptiveOn());
+        auto Bad = Receptor(Comp0, Comp1);
+        Bad.PSPDecay_ms = Bad.PSPRise_ms;
+        EXPECT_EQ(Sim->AddLIFCReceptor(Bad), -1) << "grouped " << Grouped;
+        EXPECT_TRUE(Sim->LIFCReceptors.empty()) << "grouped " << Grouped;
+    }
+}
+
+TEST_F(LIFCReceptorCheckTest, test_NetmorphReceptorNeedsVelocity) {
+    int Comp0 = AddCell(0, AdaptiveOn());
+    int Comp1 = AddCell(1, AdaptiveOn());
+    auto R = Receptor(Comp0, Comp1);
+    Connections::NetmorphLIFCReceptorRaw Raw{};
+    Raw.ReceptorPeakConductance_nS = 0.02f;
+    Raw.ReceptorQuantity = 50;
+    Raw.HillocDistance_um = 100.0f;
+    Raw.SynapticDelay_ms = 0.5f;
+    Raw.Velocity_mps = 0.0f;
+    EXPECT_EQ(Sim->AddNetmorphLIFCReceptor(R, Raw), -1);
+    EXPECT_TRUE(Sim->LIFCReceptors.empty());
+    Raw.Velocity_mps = 1.0f;
+    EXPECT_EQ(Sim->AddNetmorphLIFCReceptor(R, Raw), 0);
+    EXPECT_NEAR(Sim->LIFCReceptors.at(0)->OnsetDelay_ms, 0.5f + 0.1f, 1e-6f); // 100 um at 1 m/s = 0.1 ms
+}
+
+TEST_F(LIFCAdaptiveThresholdSimTest, test_CompartmentMismatchIsReported) {
+    int Comp0 = AddCell(0, AdaptiveOn()); // compartment values equal the neuron's
+    CoreStructs::LIFCNeuronStruct N = static_cast<LIFCNeuron*>(Sim->Neurons.at(0).get())->build_data;
+    N.AfterHyperpolarizationReversalPotential_mV = -90.0f; // AddCell sets the compartment's AHP amplitude to -90
+    EXPECT_EQ(Sim->LIFCCompartmentMismatch(N), "");
+    Sim->LIFCCompartments.at(Comp0).MembraneCapacitance_pF = 250.0f;
+    std::string Warning = Sim->LIFCCompartmentMismatch(N);
+    EXPECT_NE(Warning.find("MembraneCapacitance_pF"), std::string::npos) << Warning;
+    EXPECT_EQ(Warning.find("RestingPotential_mV"), std::string::npos) << Warning;
 }

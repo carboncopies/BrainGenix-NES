@@ -668,11 +668,13 @@ std::string ModelRPCInterface::LIFCNeuronCreate(std::string _JSONRequest) {
         Logger_->Log("Error: Unrecognized LIFC ADP Saturation Model", 7);
         return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
     }
-    std::string AdaptiveThresholdError = C.AdaptiveThresholdError();
-    if (!AdaptiveThresholdError.empty()) {
-        Logger_->Log("Error: LIFC neuron '" + C.Name + "': " + AdaptiveThresholdError, 7);
+    std::string ParameterError = C.ParameterError();
+    if (!ParameterError.empty()) {
+        Logger_->Log("Error: LIFC neuron '" + C.Name + "': " + ParameterError, 7);
         return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
     }
+
+    std::string Warning = Handle.Sim()->LIFCCompartmentMismatch(C);
 
     C.ID = Handle.Sim()->AddLIFCNeuron(C);
     if (C.ID < 0) {
@@ -680,6 +682,14 @@ std::string ModelRPCInterface::LIFCNeuronCreate(std::string _JSONRequest) {
     }
 
     // Return Result ID
+    if (!Warning.empty()) {
+        Logger_->Log("Warning: LIFC neuron '" + C.Name + "': " + Warning, 6);
+        nlohmann::json ResponseJSON;
+        ResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusSuccess);
+        ResponseJSON["NeuronID"] = C.ID;
+        ResponseJSON["Warning"] = Warning;
+        return Handle.ResponseAndStoreRequest(ResponseJSON);
+    }
     return Handle.ResponseWithID("NeuronID", C.ID);
 }
 

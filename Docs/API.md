@@ -420,7 +420,7 @@ units, typical values and the order in which to build a model are in
 
 ### Simulation - Neuron - LIFC - Create
  - Name: `Simulation/Neuron/LIFC/Create`  
- - Refused (status `BGStatusInvalidParametersPassed`) when `AdaptiveThresholdDiffPerSpike` is not 0 and `AdaptiveTresholdRecoveryTime_ms` <= 0, or when `AdaptiveThresholdFloorDeltaPerSpike_mV` > 0 and `AdaptiveThresholdFloorRecoveryTime_ms` <= 0.
+ - Refused (status `BGStatusInvalidParametersPassed`) for settings that cannot be simulated: see [LIFC.md](LIFC.md#validation) (adaptive threshold, fatigue and ADP recovery times; AHP and ADP rise and decay times). `Warning` is present when the compartments' membrane values differ from the neuron's, which LIFC neurons do not use.
  - Query: 
 ```json
     [
@@ -472,7 +472,8 @@ units, typical values and the order in which to build a model are in
 ```json
     [
         StatusCode: ENUM_STATUS_CODE,
-        NeuronID: int
+        NeuronID: int,
+        Warning: str (optional)
     ]
 ```
 
@@ -502,7 +503,7 @@ units, typical values and the order in which to build a model are in
 
 ### Simulation - LIFCReceptor - Create
  - Name: `Simulation/LIFCReceptor/Create`  
- - One receptor type at one synapse. Both compartments must belong to neurons that already exist.
+ - One receptor type at one synapse. Both compartments must belong to neurons that already exist, and `PSPRise_ms` and `PSPDecay_ms` must be > 0 and differ; otherwise the receptor is refused and not stored.
  - Query: 
 ```json
     [
@@ -537,7 +538,7 @@ units, typical values and the order in which to build a model are in
 
 ### Simulation - NetmorphLIFCReceptor - Create
  - Name: `Simulation/NetmorphLIFCReceptor/Create`  
- - As `Simulation/LIFCReceptor/Create`, with `PeakConductance_nS` = `ReceptorQuantity` x `ReceptorPeakConductance_nS` and `OnsetDelay_ms` = `SynapticDelay_ms` + `HillocDistance_um` / `Velocity_mps`.
+ - As `Simulation/LIFCReceptor/Create`, with `PeakConductance_nS` = `ReceptorQuantity` x `ReceptorPeakConductance_nS` and `OnsetDelay_ms` = `SynapticDelay_ms` + `HillocDistance_um` / `Velocity_mps`. `Velocity_mps` must be > 0.
  - Query: 
 ```json
     [

@@ -392,6 +392,8 @@ struct LIFCNeuronBase {
     //! (AdaptiveThresholdFloorDeltaPerSpike_mV > 0). With the change per spike
     //! at 0 the recovery time is not used and may be 0.
     std::string AdaptiveThresholdError() const;
+    //! Empty if the parameters can be simulated, else what is wrong (includes AdaptiveThresholdError).
+    std::string ParameterError() const;
 };
 
 struct LIFCNeuronStructFlatHeader {

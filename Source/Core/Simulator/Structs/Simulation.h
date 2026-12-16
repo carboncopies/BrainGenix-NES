@@ -218,6 +218,9 @@ public:
     int AddLIFCCompartment(Compartments::LIFC& _C);
     int AddBSNeuron(CoreStructs::BSNeuronStruct& _N);
     int AddSCNeuron(CoreStructs::SCNeuronStruct& _N);
+    //! Empty, or which membrane values of the neuron's compartments differ
+    //! from the neuron's own (LIFC neurons simulate with their own values).
+    std::string LIFCCompartmentMismatch(const CoreStructs::LIFCNeuronStruct& _N) const;
     int AddLIFCNeuron(CoreStructs::LIFCNeuronStruct& _N);
 
     int AddReceptor(Connections::Receptor& _C);

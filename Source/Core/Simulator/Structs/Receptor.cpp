@@ -15,6 +15,16 @@ float compute_normalization(float tau_rise, float tau_decay) {
     return norm;
 }
 
+std::string KernelTimesError(const std::string& _What, float tau_rise, float tau_decay) {
+    if (!(tau_rise > 0.0f) || !(tau_decay > 0.0f)) {
+        return _What + " rise and decay times must be > 0 (got " + std::to_string(tau_rise) + " and " + std::to_string(tau_decay) + " ms)";
+    }
+    if (tau_rise == tau_decay) {
+        return _What + " rise and decay times must differ (both " + std::to_string(tau_rise) + " ms)";
+    }
+    return "";
+}
+
 // Function to compute normalized synaptic conductance for LIFC PSPs, fAHP, sAHP, ADP.
 float g_norm(float t, const std::vector<float>& spike_times, float tau_rise, float tau_decay, 
              float norm, float onset_delay, float spike_dt_delta, float history_delta) {

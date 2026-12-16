@@ -533,6 +533,24 @@ std::string LIFCNeuronBase::AdaptiveThresholdError() const {
     return "";
 }
 
+std::string LIFCNeuronBase::ParameterError() const {
+    std::string Error = AdaptiveThresholdError();
+    if (!Error.empty()) return Error;
+    // Written as !(x > 0) so that NaN is refused as well.
+    if ((FatigueThreshold > 0.0f) && !(FatigueRecoveryTime_ms > 0.0f)) {
+        return "FatigueRecoveryTime_ms must be > 0 when FatigueThreshold is > 0 (got "
+            + std::to_string(FatigueRecoveryTime_ms) + " ms); with 0 the firing cap would never apply";
+    }
+    if ((AfterDepolarizationSaturationModel == ADPRESOURCE) && !(AfterDepolarizationRecoveryTime_ms > 0.0f)) {
+        return "AfterDepolarizationRecoveryTime_ms must be > 0 with the ADP resource model (got "
+            + std::to_string(AfterDepolarizationRecoveryTime_ms) + " ms); with 0 the resource would never deplete";
+    }
+    Error = Connections::KernelTimesError("FastAfterHyperpolarization", FastAfterHyperpolarizationRise_ms, FastAfterHyperpolarizationDecay_ms);
+    if (Error.empty()) Error = Connections::KernelTimesError("SlowAfterHyperpolarization", SlowAfterHyperpolarizationRise_ms, SlowAfterHyperpolarizationDecay_ms);
+    if (Error.empty()) Error = Connections::KernelTimesError("AfterDepolarization", AfterDepolarizationRise_ms, AfterDepolarizationDecay_ms);
+    return Error;
+}
+
 std::string LIFCNeuronStructFlatHeader::str() const {
     std::stringstream ss;
     ss << "FlatBufSize: " << FlatBufSize;

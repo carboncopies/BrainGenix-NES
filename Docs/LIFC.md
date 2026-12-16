@@ -251,12 +251,24 @@ conductance and the onset delay are computed from Netmorph-style quantities:
 
 ## Validation
 
-NES refuses a LIFC neuron whose adaptive threshold changes per spike with a
-recovery time of 0 or less, or whose threshold floor rises per spike with a
-floor recovery time of 0 or less. Several other settings are not checked yet
-and do not give an error:
+NES refuses settings that cannot be simulated, and logs why:
 
-- `FatigueThreshold` > 0 with `FatigueRecoveryTime_ms` = 0 turns the firing cap off.
-- The ADP `resource` model with `AfterDepolarizationRecoveryTime_ms` = 0 never depletes.
-- Equal rise and decay times (AHP, ADP, receptor kernels) cannot be normalized and raise an error inside NES.
-- `Velocity_mps` = 0 gives an infinite onset delay.
+- a LIFC neuron whose adaptive threshold changes per spike with a recovery
+  time of 0 or less, or whose threshold floor rises per spike with a floor
+  recovery time of 0 or less;
+- `FatigueThreshold` > 0 with `FatigueRecoveryTime_ms` of 0 or less (the
+  firing cap would never apply);
+- the ADP `resource` model with `AfterDepolarizationRecoveryTime_ms` of 0 or
+  less (the resource would never deplete);
+- rise and decay times of the fAHP, sAHP, ADP and receptor PSP kernels that
+  are not both > 0, or that are equal (the kernel cannot be normalized);
+- a Netmorph receptor with `Velocity_mps` of 0 or less (infinite onset delay).
+
+A refused receptor is not stored: it gets no ID and is not saved.
+
+`Simulation/Neuron/LIFC/Create` also checks the membrane values of the
+neuron's compartments. If they differ from the neuron's own values (resting,
+reset and threshold potentials, membrane resistance and capacitance, and the
+compartment's AHP amplitude against the neuron's AHP reversal potential), the
+neuron is created and the response has a `Warning` saying which values
+differ, because LIFC neurons do not use the compartment values.
