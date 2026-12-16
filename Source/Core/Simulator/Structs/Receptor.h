@@ -74,6 +74,9 @@ struct Receptor: public ReceptorBase, public ReceptorCommonBase {
 };
 
 extern float compute_normalization(float tau_rise, float tau_decay);
+//! Empty if a double-exponential kernel with these times can be normalized
+//! (both > 0 and different), else what is wrong. _What names the kernel.
+extern std::string KernelTimesError(const std::string& _What, float tau_rise, float tau_decay);
 
 extern float g_norm(float t, const std::vector<float>& spike_times, float tau_rise, float tau_decay,
     float norm, float onset_delay, float spike_dt_delta = 1000, float history_delta = 0.001);

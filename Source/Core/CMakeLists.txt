@@ -300,10 +300,18 @@ set(UNITTEST_SOURCES
   ${SRC_DIR}/Core/Simulator/Receptors/Receptor.test.cpp
   
   ${SRC_DIR}/Core/Simulator/Structs/SignalFunctions.test.cpp
-  ${SRC_DIR}/Core/Simulator/Structs/Simulation.test.cpp
-  ${SRC_DIR}/Core/Simulator/Structs/RecordingElectrode.test.cpp
+  ${SRC_DIR}/Core/Simulator/Structs/ModelSave.test.cpp
+  ${SRC_DIR}/Core/Simulator/LIFCompartmental/LIFCNeuron.test.cpp
+  ${SRC_DIR}/Core/Simulator/Structs/STDP.test.cpp
+  ${SRC_DIR}/Core/Netmorph/NetmorphConversion.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/SynTrQuantalRelease.test.cpp
 )
+# Deactivated (2026-12-15) because they no longer compile: written for the
+# 2024 Simulation API, where circuits and regions were kept by name as
+# shared_ptrs (Simulation::AddCircuit/AddRegion now take a reference and
+# return an ID). To reactivate, rewrite them for the current API:
+#   ${SRC_DIR}/Core/Simulator/Structs/Simulation.test.cpp
+#   ${SRC_DIR}/Core/Simulator/Structs/RecordingElectrode.test.cpp
 
 # Configure test binaries
 set(TEST_BINS
@@ -312,7 +320,11 @@ set(TEST_BINS
 )
 
 # Create Main Library
-add_library(${PROJECT_LIBRARY_NAME} STATIC ${MAIN_SOURCES})
+# Everything except main() (Main.cpp), so that a program linking the library,
+# such as the unit-test binary, uses its own main().
+set(LIBRARY_SOURCES ${MAIN_SOURCES})
+list(REMOVE_ITEM LIBRARY_SOURCES ${SRC_DIR}/Core/Main.cpp)
+add_library(${PROJECT_LIBRARY_NAME} STATIC ${LIBRARY_SOURCES})
 target_compile_features(${PROJECT_LIBRARY_NAME} PRIVATE cxx_std_17)
 
 target_link_libraries(${PROJECT_LIBRARY_NAME} PRIVATE 
@@ -365,20 +377,38 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${GZIP_HPP_INCLUDE_DIRS})
 
 
 # Configure testing.
-# enable_testing()
-# include(GoogleTest)
+# The unit tests (UNITTEST_SOURCES) are built by default into one GoogleTest
+# binary, Build/BrainGenix-NES.test, and run with ctest (Tools/Test.sh, also
+# the CI Test stage). Configure with -D BG_NES_BUILD_TESTS=OFF to skip them.
+option(BG_NES_BUILD_TESTS "Build the NES unit tests" ON)
+if (BG_NES_BUILD_TESTS)
+    include(GoogleTest)
 
-# message(STATUS "Testing enabled. Building test binaries ...")
-# add_executable(${TEST_BINS} ${UNITTEST_SOURCES})
-# target_compile_features(${TEST_BINS} PRIVATE cxx_std_17)
+    message(STATUS "Testing enabled. Building test binaries ...")
+    add_executable(${TEST_BINS} ${UNITTEST_SOURCES})
+    target_compile_features(${TEST_BINS} PRIVATE cxx_std_17)
 
-# target_link_libraries(${TEST_BINS} PRIVATE 
-#     NESRenderer
-#     GTest::gtest 
-#     GTest::gtest_main
-#     ${PROJECT_LIBRARY_NAME}
-# )
-# target_include_directories(${TEST_BINS} PUBLIC ${SRC_DIR}/Core)
-# target_include_directories(${TEST_BINS} PRIVATE ${CPP_BASE64_INCLUDE_DIRS})
+    target_link_libraries(${TEST_BINS} PRIVATE
+        ${PROJECT_LIBRARY_NAME}
+        GTest::gtest
+        GTest::gtest_main
+        nlohmann_json::nlohmann_json
+        rpclib::rpc
+        ${CMAKE_THREAD_LIBS_INIT}
+        ZLIB::ZLIB
+        unofficial::noise::noise-static
+        stduuid
 
-# gtest_discover_tests(${TEST_BINS})
+        NESRenderer
+        VersioningSystem
+        CompileTimeStamp
+        CompilePlatformInfo
+
+        NetmorphCMake
+    )
+    target_include_directories(${TEST_BINS} PUBLIC ${SRC_DIR}/Core)
+    target_include_directories(${TEST_BINS} PRIVATE ${CPP_BASE64_INCLUDE_DIRS})
+    target_include_directories(${TEST_BINS} PRIVATE ${GZIP_HPP_INCLUDE_DIRS})
+
+    gtest_discover_tests(${TEST_BINS})
+endif()

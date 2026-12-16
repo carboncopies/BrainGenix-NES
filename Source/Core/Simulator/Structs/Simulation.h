@@ -122,6 +122,12 @@ public:
     std::vector<float> TRecorded_ms{};
 
     bool STDP = false; // STDP simulation included when true
+    enum STDPModeEnum: int {
+        STDP_LEGACY = 0,  // update at postsynaptic spikes only, with the presynaptic spike time (NES before 2026-12)
+        STDP_NEAREST = 1, // both spike orders, presynaptic arrival time, independent of neuron order
+    };
+    int STDPMode = STDP_NEAREST;
+    bool STDPNearestCaughtUp = false; // Nearest STDP has seen all spikes up to T_ms
     bool use_abstracted_LIF_receptors = true; // Abstracted functional receptors with LIFCNeuron
     bool triangulate_precise_spiketimes = false; // Use this with larger Dt_ms for better spike time precision
 
@@ -212,6 +218,9 @@ public:
     int AddLIFCCompartment(Compartments::LIFC& _C);
     int AddBSNeuron(CoreStructs::BSNeuronStruct& _N);
     int AddSCNeuron(CoreStructs::SCNeuronStruct& _N);
+    //! Empty, or which membrane values of the neuron's compartments differ
+    //! from the neuron's own (LIFC neurons simulate with their own values).
+    std::string LIFCCompartmentMismatch(const CoreStructs::LIFCNeuronStruct& _N) const;
     int AddLIFCNeuron(CoreStructs::LIFCNeuronStruct& _N);
 
     int AddReceptor(Connections::Receptor& _C);

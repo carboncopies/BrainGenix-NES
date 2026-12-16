@@ -19,6 +19,10 @@
 #include <iomanip>
 #include <fstream>
 #include <memory>
+#include <unordered_map>
+#include <cmath>
+#include <algorithm>
+#include <set>
 
 #include <iostream>
 #include <Util/StoragePaths.h>
@@ -195,6 +199,33 @@ bool Simulation::EditSCNeuron(int _ID, CoreStructs::SCNeuronStruct& _N, CoreStru
     return static_cast<SCNeuron*>(Neurons.at(_ID).get())->Edit(_N, _E);
 }
 
+std::string Simulation::LIFCCompartmentMismatch(const CoreStructs::LIFCNeuronStruct& _N) const {
+    // A LIFC neuron is simulated as one electrical unit with its own membrane
+    // values; the values of its compartments are stored for later
+    // multi-compartment cell types but not used. Report values that differ, so
+    // that a script that sets them on purpose knows they have no effect.
+    auto Differs = [](float a, float b) { return std::fabs(a - b) > 1e-4f * std::max(1.0f, std::fabs(b)); };
+    std::vector<int> CompIDs = _N.SomaCompartmentIDs;
+    CompIDs.insert(CompIDs.end(), _N.DendriteCompartmentIDs.begin(), _N.DendriteCompartmentIDs.end());
+    CompIDs.insert(CompIDs.end(), _N.AxonCompartmentIDs.begin(), _N.AxonCompartmentIDs.end());
+    std::set<std::string> Fields;
+    for (int ID : CompIDs) {
+        if ((ID < 0) || (size_t(ID) >= LIFCCompartments.size())) continue;
+        const Compartments::LIFC& Comp = LIFCCompartments[ID];
+        if (Differs(Comp.RestingPotential_mV, _N.RestingPotential_mV)) Fields.insert("RestingPotential_mV");
+        if (Differs(Comp.ResetPotential_mV, _N.ResetPotential_mV)) Fields.insert("ResetPotential_mV");
+        if (Differs(Comp.SpikeThreshold_mV, _N.SpikeThreshold_mV)) Fields.insert("SpikeThreshold_mV");
+        if (Differs(Comp.MembraneResistance_MOhm, _N.MembraneResistance_MOhm)) Fields.insert("MembraneResistance_MOhm");
+        if (Differs(Comp.MembraneCapacitance_pF, _N.MembraneCapacitance_pF)) Fields.insert("MembraneCapacitance_pF");
+        if (Differs(Comp.AfterHyperpolarizationAmplitude_mV, _N.AfterHyperpolarizationReversalPotential_mV)) Fields.insert("AfterHyperpolarizationAmplitude_mV");
+    }
+    if (Fields.empty()) return "";
+    std::string List;
+    for (const auto& F : Fields) List += (List.empty() ? "" : ", ") + F;
+    return "compartment values differ from the neuron's (" + List + "). LIFC neurons are simulated with the "
+        "neuron's own membrane values; compartment values are stored but not used.";
+}
+
 int Simulation::AddLIFCNeuron(CoreStructs::LIFCNeuronStruct& _N) {
     if (!CheckCompatibility(LIFCNEURONS)) return -1;
 
@@ -203,9 +234,16 @@ int Simulation::AddLIFCNeuron(CoreStructs::LIFCNeuronStruct& _N) {
         return -1;
     }
 
-    _N.ID = Neurons.size();
-    
-    Neurons.push_back(std::make_shared<LIFCNeuron>(_N, *this));
+    _N.ID = Neurons.size(); // the neuron is built with its ID
+    std::shared_ptr<LIFCNeuron> NewNeuron;
+    try {
+        NewNeuron = std::make_shared<LIFCNeuron>(_N, *this);
+    } catch (const std::invalid_argument& e) { // e.g. AHP/ADP rise and decay times that cannot be normalized
+        Logger_->Log("Error: LIFC neuron '" + _N.Name + "': " + e.what(), 7);
+        _N.ID = -1;
+        return -1;
+    }
+    Neurons.push_back(NewNeuron);
     for (const auto & SomaID : _N.SomaCompartmentIDs) {
         NeuronByCompartment.emplace(SomaID, _N.ID);
     }
@@ -232,11 +270,7 @@ bool Simulation::EditLIFCNeuron(int _ID, CoreStructs::LIFCNeuronStruct& _N, Core
 
 int Simulation::AddReceptor(Connections::Receptor& _C) {
 
-    _C.ID = Receptors.size();
-
-    Receptors.push_back(std::make_unique<Connections::Receptor>(_C));
-
-    // Inform destination neuron of its new input receptor.
+    // Check before storing: a refused receptor must not stay in the model.
     CoreStructs::Neuron* SrcNeuronPtr = FindNeuronByCompartment(_C.SourceCompartmentID);
     if (SrcNeuronPtr==nullptr) {
         Logger_->Log("Error: No source neuron associated with compartment "+std::to_string(_C.SourceCompartmentID), 7);
@@ -247,6 +281,9 @@ int Simulation::AddReceptor(Connections::Receptor& _C) {
         Logger_->Log("Error: No target neuron associated with compartment "+std::to_string(_C.DestinationCompartmentID), 7);
         return -1;
     }
+
+    _C.ID = Receptors.size();
+    Receptors.push_back(std::make_unique<Connections::Receptor>(_C));
 
     //CoreStructs::ReceptorData RData(_C.ID, Receptors.back().get(), SrcNeuronPtr, DstNeuronPtr);
     std::unique_ptr<CoreStructs::ReceptorData> RData = std::make_unique<CoreStructs::ReceptorData>(_C.ID, Receptors.back().get(), SrcNeuronPtr, DstNeuronPtr);
@@ -260,11 +297,13 @@ int Simulation::AddReceptor(Connections::Receptor& _C) {
 
 int Simulation::AddLIFCReceptor(Connections::LIFCReceptor& _C) {
 
-    _C.ID = LIFCReceptors.size();
-
-    LIFCReceptors.push_back(std::make_unique<Connections::LIFCReceptor>(_C));
-
-    // Inform destination neuron of its new input receptor.
+    // Check before storing: a refused receptor must not stay in the model
+    // (it would keep its ID, count as a receptor and be saved).
+    std::string KernelError = Connections::KernelTimesError("Receptor PSP", _C.PSPRise_ms, _C.PSPDecay_ms);
+    if (!KernelError.empty()) {
+        Logger_->Log("Error: LIFC receptor '" + _C.Name + "': " + KernelError, 7);
+        return -1;
+    }
     CoreStructs::Neuron* SrcNeuronPtr = FindNeuronByCompartment(_C.SourceCompartmentID);
     if (SrcNeuronPtr==nullptr) {
         Logger_->Log("Error: No source neuron associated with compartment "+std::to_string(_C.SourceCompartmentID), 7);
@@ -275,6 +314,9 @@ int Simulation::AddLIFCReceptor(Connections::LIFCReceptor& _C) {
         Logger_->Log("Error: No target neuron associated with compartment "+std::to_string(_C.DestinationCompartmentID), 7);
         return -1;
     }
+
+    _C.ID = LIFCReceptors.size();
+    LIFCReceptors.push_back(std::make_unique<Connections::LIFCReceptor>(_C));
 
     if (use_abstracted_LIF_receptors) {
         CoreStructs::LIFCReceptorData* RDataFunctional = dynamic_cast<LIFCNeuron*>(DstNeuronPtr)->FindLIFCReceptorPairing(dynamic_cast<LIFCNeuron*>(SrcNeuronPtr), LIFCReceptors.back().get());
@@ -301,6 +343,13 @@ int Simulation::AddLIFCReceptor(Connections::LIFCReceptor& _C) {
 // PeakConductance_nS, OnsetDelay_ms are determined from NetmorphLIFCReceptorRaw data.
 // Conduction delay: HillocDistance_um / Velocity_mps is in um/(m/s) = 1e-6 s = 1e-3 ms.
 int Simulation::AddNetmorphLIFCReceptor(Connections::LIFCReceptor& _C, Connections::NetmorphLIFCReceptorRaw& _CDataRaw) {
+
+    // Written as !(x > 0) so that NaN is refused as well. With 0 the onset
+    // delay would be infinite and the synapse would never transmit.
+    if (!(_CDataRaw.Velocity_mps > 0.0f)) {
+        Logger_->Log("Error: LIFC receptor '" + _C.Name + "': Velocity_mps must be > 0 (got " + std::to_string(_CDataRaw.Velocity_mps) + ")", 7);
+        return -1;
+    }
 
     _C.PeakConductance_nS = _CDataRaw.ReceptorQuantity * _CDataRaw.ReceptorPeakConductance_nS;
     _C.OnsetDelay_ms = _CDataRaw.SynapticDelay_ms + (_CDataRaw.HillocDistance_um*1e-3/_CDataRaw.Velocity_mps);
@@ -590,6 +639,7 @@ protected:
     std::vector<Compartments::LIFC>* RefToCompartments;
     std::vector<std::shared_ptr<CoreStructs::Neuron>>* RefToLIFCNeurons;
     std::vector<std::unique_ptr<Connections::LIFCReceptor>>* RefToReceptors;
+    std::vector<std::unique_ptr<CoreStructs::LIFCReceptorData>>* RefToLIFCReceptorData = nullptr;
     std::vector<std::unique_ptr<BrainRegions::BrainRegion>>* RefToRegions;
     std::vector<std::unique_ptr<CoreStructs::NeuralCircuit>>* RefToNeuralCircuits;
 
@@ -619,6 +669,9 @@ public:
     }
     void AddLIFCReceptors(std::vector<std::unique_ptr<Connections::LIFCReceptor>>& _RefToReceptors) {
         RefToReceptors = &_RefToReceptors;
+    }
+    void AddLIFCReceptorData(std::vector<std::unique_ptr<CoreStructs::LIFCReceptorData>>& _RefToLIFCReceptorData) {
+        RefToLIFCReceptorData = &_RefToLIFCReceptorData;
     }
     void AddRegions(std::vector<std::unique_ptr<BrainRegions::BrainRegion>>& _RefToRegions) {
         RefToRegions = &_RefToRegions;
@@ -658,6 +711,7 @@ public:
         AddNeurons(Sim->Neurons);
         // Save synapses.
         AddLIFCReceptors(Sim->LIFCReceptors);
+        AddLIFCReceptorData(Sim->LIFCReceptorDataVec);
         // Save regions.
         AddRegions(Sim->Regions);
         // Save circuits.
@@ -714,8 +768,35 @@ public:
         }
 
         // Save fixed-size base data of receptors.
+        // The strength setters (SetPrePostStrength etc.) only change the
+        // runtime LIFCReceptorData::weight, an abstraction over one or more
+        // receptors (weight = sum(w_i*g_i)/sum(g_i)). Where that runtime
+        // weight differs from what the base structs aggregate to, write it into
+        // every receptor of the group (on a copy; the in-memory model is not
+        // changed). Untouched groups keep their individual base weights.
+        std::unordered_map<const Connections::LIFCReceptor*, float> RuntimeWeights;
+        if (RefToLIFCReceptorData) {
+            for (auto& RData : (*RefToLIFCReceptorData)) {
+                float WeightGSum = 0.0f;
+                float GSum = 0.0f;
+                for (auto* RPtr : RData->ReceptorPtrs) {
+                    WeightGSum += RPtr->Weight * RPtr->PeakConductance_nS;
+                    GSum += RPtr->PeakConductance_nS;
+                }
+                float BaseWeight = (GSum > 0.0f) ? WeightGSum / GSum : RData->weight;
+                if (std::fabs(RData->weight - BaseWeight) > 1e-6f * std::max(1.0f, std::fabs(BaseWeight))) {
+                    for (auto* RPtr : RData->ReceptorPtrs) {
+                        RuntimeWeights[RPtr] = RData->weight;
+                    }
+                }
+            }
+        }
         for (auto& ref : (*RefToReceptors)) {
-            Connections::LIFCReceptorBase& basedataref = *ref;
+            Connections::LIFCReceptorBase basedataref = *ref;
+            auto RuntimeWeight = RuntimeWeights.find(ref.get());
+            if (RuntimeWeight != RuntimeWeights.end()) {
+                basedataref.Weight = RuntimeWeight->second;
+            }
             SaveFile.write((char*)&basedataref, sizeof(Connections::LIFCReceptorBase));
         }
 
@@ -1003,6 +1084,7 @@ bool Simulation::LoadModel(const std::string& Name) {
 
         // Reset and instantiate receptors.
         LIFCReceptors.clear();
+        LIFCReceptorDataVec.clear(); // Abstractions point into LIFCReceptors; rebuilt by AddLIFCReceptor.
 
         for (size_t i = 0; i < _Loader._SaverInfo.ReceptorsSize; i++) {
             Connections::LIFCReceptor _R(_Loader.ReceptorData.get()[i]);
@@ -1749,6 +1831,18 @@ void Simulation::RunFor(float tRun_ms) {
     // *** TODO: obtain this from an API call...
     sim_methods simmethod = simmethod_list_of_neurons;
 
+    // STDP in "Nearest" mode runs after all neurons were updated in a step,
+    // so that the order of neurons does not matter. When it starts (STDP
+    // turned on, or a switch to Nearest), spikes from before are skipped:
+    // activity while STDP was off never changes weights.
+    const bool NearestSTDP = STDP && (STDPMode == STDP_NEAREST) && (SimNeuronClass == LIFCNEURONS);
+    if (NearestSTDP && !STDPNearestCaughtUp) {
+        for (auto & RData : LIFCReceptorDataVec) {
+            RData->STDP_Skip(this->T_ms);
+        }
+    }
+    STDPNearestCaughtUp = NearestSTDP;
+
     unsigned long num_updates_called = 0;
     while (this->T_ms < tEnd_ms) {
 
@@ -1783,6 +1877,12 @@ void Simulation::RunFor(float tRun_ms) {
             //     }
             //     break;
             // }
+        }
+
+        if (NearestSTDP) {
+            for (auto & RData : LIFCReceptorDataVec) {
+                RData->STDP_Step(this->T_ms, true);
+            }
         }
 
         // Carry out simulated instrument recordings

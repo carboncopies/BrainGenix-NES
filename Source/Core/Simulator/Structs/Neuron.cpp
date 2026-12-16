@@ -49,6 +49,15 @@ LIFCReceptorData::LIFCReceptorData(int _RID, Connections::LIFCReceptor * _RPtr, 
     tau_rise_ms = _RPtr->PSPRise_ms;
     tau_decay_ms = _RPtr->PSPDecay_ms;
     onset_delay_ms = _RPtr->OnsetDelay_ms;
+    // Without grouping these are not replaced by medians, so they must be set here.
+    STDP_A_pos = _RPtr->STDP_A_pos;
+    STDP_A_neg = _RPtr->STDP_A_neg;
+    STDP_Tau_pos = _RPtr->STDP_Tau_pos;
+    STDP_Tau_neg = _RPtr->STDP_Tau_neg;
+    STDP_Shift = _RPtr->STDP_Shift;
+    // A receptor added after spikes were recorded does not pair those spikes.
+    STDP_next_pre_idx = _SNPtr->TAct_ms.size();
+    STDP_next_post_idx = _DNPtr->TAct_ms.size();
     if (!dynamic_cast<LIFCNeuron*>(_SNPtr)->Sim.use_abstracted_LIF_receptors) {
         norm = Connections::compute_normalization(tau_rise_ms, tau_decay_ms);
     }
@@ -165,11 +174,15 @@ void LIFCReceptorData::STDP_Update(float tfire) {
     float t_pre = static_cast<LIFCNeuron*>(SrcNeuronPtr)->t_last_spike;
     if (t_pre < 0) return;
     
+    STDP_Apply(tfire - t_pre);
+}
+
+void LIFCReceptorData::STDP_Apply(float dt_ms) {
     float dt_spikes;
     if (STDP_Method() == Connections::STDPANTIHEBBIAN) {
-        dt_spikes = t_pre - tfire;
+        dt_spikes = -dt_ms;
     } else {
-        dt_spikes = tfire - t_pre;
+        dt_spikes = dt_ms;
     }
     dt_spikes -= STDP_Shift;
     
@@ -186,6 +199,43 @@ void LIFCReceptorData::STDP_Update(float tfire) {
     
     weight += dw;
     weight = std::max(0.0f, std::min(1.0f, weight));
+}
+
+void LIFCReceptorData::STDP_Skip(float T_ms) {
+    STDP_Step(T_ms, false);
+    STDP_last_arrival_ms = -1e30f;
+    STDP_last_post_ms = -1e30f;
+}
+
+void LIFCReceptorData::STDP_Step(float T_ms, bool Apply) {
+    if (STDP_Method() == Connections::STDPNONE) return;
+
+    const std::vector<float> & pre = SrcNeuronPtr->TAct_ms;
+    const std::vector<float> & post = DstNeuronPtr->TAct_ms;
+    if (STDP_next_pre_idx > pre.size()) STDP_next_pre_idx = pre.size();
+    if (STDP_next_post_idx > post.size()) STDP_next_post_idx = post.size();
+
+    while (true) {
+        bool have_arrival = (STDP_next_pre_idx < pre.size()) && (pre[STDP_next_pre_idx] + onset_delay_ms <= T_ms);
+        bool have_post = (STDP_next_post_idx < post.size()) && (post[STDP_next_post_idx] <= T_ms);
+        if (!have_arrival && !have_post) return;
+
+        float t_arrival = have_arrival ? pre[STDP_next_pre_idx] + onset_delay_ms : 0.0f;
+        float t_post = have_post ? post[STDP_next_post_idx] : 0.0f;
+
+        // An arrival at the same time as a postsynaptic spike is processed
+        // first, so that the pair is counted once, by the postsynaptic spike
+        // (interval 0).
+        if (have_arrival && ((!have_post) || (t_arrival <= t_post))) {
+            if (Apply && (STDP_last_post_ms > -1.0e29f)) STDP_Apply(STDP_last_post_ms - t_arrival); // post before arrival: interval < 0
+            STDP_last_arrival_ms = t_arrival;
+            STDP_next_pre_idx++;
+        } else {
+            if (Apply && (STDP_last_arrival_ms > -1.0e29f)) STDP_Apply(t_post - STDP_last_arrival_ms); // arrival before post: interval >= 0
+            STDP_last_post_ms = t_post;
+            STDP_next_post_idx++;
+        }
+    }
 }
 
 std::string LIFCReceptorData::Show_Functional_Parameters() {
@@ -470,6 +520,36 @@ std::string LIFCNeuronBase::str() const {
     return ss.str();
 }
 
+std::string LIFCNeuronBase::AdaptiveThresholdError() const {
+    // Written as !(x > 0) so that NaN is refused as well.
+    if ((AdaptiveThresholdDiffPerSpike != 0.0f) && !(AdaptiveTresholdRecoveryTime_ms > 0.0f)) {
+        return "AdaptiveTresholdRecoveryTime_ms must be > 0 when AdaptiveThresholdDiffPerSpike is not 0 (got "
+            + std::to_string(AdaptiveTresholdRecoveryTime_ms) + " ms)";
+    }
+    if ((AdaptiveThresholdFloorDeltaPerSpike_mV > 0.0f) && !(AdaptiveThresholdFloorRecoveryTime_ms > 0.0f)) {
+        return "AdaptiveThresholdFloorRecoveryTime_ms must be > 0 when AdaptiveThresholdFloorDeltaPerSpike_mV is > 0 (got "
+            + std::to_string(AdaptiveThresholdFloorRecoveryTime_ms) + " ms)";
+    }
+    return "";
+}
+
+std::string LIFCNeuronBase::ParameterError() const {
+    std::string Error = AdaptiveThresholdError();
+    if (!Error.empty()) return Error;
+    // Written as !(x > 0) so that NaN is refused as well.
+    if ((FatigueThreshold > 0.0f) && !(FatigueRecoveryTime_ms > 0.0f)) {
+        return "FatigueRecoveryTime_ms must be > 0 when FatigueThreshold is > 0 (got "
+            + std::to_string(FatigueRecoveryTime_ms) + " ms); with 0 the firing cap would never apply";
+    }
+    if ((AfterDepolarizationSaturationModel == ADPRESOURCE) && !(AfterDepolarizationRecoveryTime_ms > 0.0f)) {
+        return "AfterDepolarizationRecoveryTime_ms must be > 0 with the ADP resource model (got "
+            + std::to_string(AfterDepolarizationRecoveryTime_ms) + " ms); with 0 the resource would never deplete";
+    }
+    Error = Connections::KernelTimesError("FastAfterHyperpolarization", FastAfterHyperpolarizationRise_ms, FastAfterHyperpolarizationDecay_ms);
+    if (Error.empty()) Error = Connections::KernelTimesError("SlowAfterHyperpolarization", SlowAfterHyperpolarizationRise_ms, SlowAfterHyperpolarizationDecay_ms);
+    if (Error.empty()) Error = Connections::KernelTimesError("AfterDepolarization", AfterDepolarizationRise_ms, AfterDepolarizationDecay_ms);
+    return Error;
+}
 
 std::string LIFCNeuronStructFlatHeader::str() const {
     std::stringstream ss;

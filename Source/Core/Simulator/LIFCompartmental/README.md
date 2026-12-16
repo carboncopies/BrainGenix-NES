@@ -9,3 +9,6 @@ and constraints.
 
 ---
 Randal A. Koene, 20250723
+
+The model, its parameters and the API routes are described in
+[Docs/LIFC.md](../../../../Docs/LIFC.md) and [Docs/API.md](../../../../Docs/API.md#lifc-neurons).

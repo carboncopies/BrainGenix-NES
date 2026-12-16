@@ -276,7 +276,10 @@ TEST_F(BSNeuronTest, test_SetFIFO_default) {
     ASSERT_EQ(testBSNeuron->FIFO.size(), expectedFIFOSize);
 }
 
-TEST_F(BSNeuronTest, test_UpdateConvolvedFIFO_default) {
+// Disabled 2026-12-15 (segfault): the test copies the neuron's FIFO into its
+// own FIFO vector, which is empty, and then convolves that. Fix the test's
+// expected-value setup before re-enabling.
+TEST_F(BSNeuronTest, DISABLED_test_UpdateConvolvedFIFO_default) {
     std::vector<float> reversed_kernel = {1.0, 0.0, -1.0};
     std::vector<float> expectedConvolvedFIFO{};
     std::deque<float> FIFO{};

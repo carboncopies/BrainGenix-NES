@@ -97,9 +97,33 @@ struct LIFCReceptorData: public ReceptorDataBase {
 
     void Update_Conductance(float t, float Vm);
 
+    //! Legacy STDP (STDP mode "Legacy"): called when the postsynaptic neuron
+    //! fires, paired with the presynaptic neuron's last spike time.
     void STDP_Update(float tfire);
 
+    //! STDP mode "Nearest": called once per time step, after all neurons were
+    //! updated, so the result does not depend on neuron order. Processes, in
+    //! time order, the postsynaptic spikes and the arrivals of presynaptic
+    //! spikes at the synapse (spike time + onset_delay_ms) up to T_ms. A
+    //! postsynaptic spike is paired with the latest arrival at or before it,
+    //! an arrival with the latest postsynaptic spike before it. With Apply
+    //! false (STDP off) the spikes are only marked as processed, so that
+    //! turning STDP on later does not pair spikes from before that.
+    void STDP_Step(float T_ms, bool Apply);
+    void STDP_Skip(float T_ms); // Spikes up to T_ms are never paired, not even with later spikes
+
     std::string Show_Functional_Parameters();
+
+private:
+    //! Weight change for the pairing interval dt_ms = t_post - t_arrival.
+    void STDP_Apply(float dt_ms);
+
+    // State of STDP_Step.
+    size_t STDP_next_pre_idx = 0;  // next presynaptic spike whose arrival is not yet processed
+    size_t STDP_next_post_idx = 0; // next postsynaptic spike not yet processed
+    float STDP_last_arrival_ms = -1.0e30f;
+    float STDP_last_post_ms = -1.0e30f;
+public:
 
 };
 
@@ -360,6 +384,16 @@ struct LIFCNeuronBase {
     float AdaptiveThresholdFloorRecoveryTime_ms;
 
     std::string str() const;
+
+    //! Empty when the adaptive-threshold settings can be simulated; otherwise
+    //! says what is wrong. A threshold that changes per spike
+    //! (AdaptiveThresholdDiffPerSpike != 0) needs a recovery time > 0, and so
+    //! does a threshold floor that rises per spike
+    //! (AdaptiveThresholdFloorDeltaPerSpike_mV > 0). With the change per spike
+    //! at 0 the recovery time is not used and may be 0.
+    std::string AdaptiveThresholdError() const;
+    //! Empty if the parameters can be simulated, else what is wrong (includes AdaptiveThresholdError).
+    std::string ParameterError() const;
 };
 
 struct LIFCNeuronStructFlatHeader {

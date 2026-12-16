@@ -32,8 +32,8 @@ struct SignalFunctionsTest : testing::Test {
 
 TEST_F(SignalFunctionsTest, test_DoubleExponentExpr_default) {
     float amp = 1.1;
-    float tauRise = 0.5;
-    float tauDecay = 0.1;
+    float tauRise = 0.1;
+    float tauDecay = 0.5;
     float tDiff = 0.0, expected = 0.0;
 
     // Test for negative tdiff
@@ -44,7 +44,9 @@ TEST_F(SignalFunctionsTest, test_DoubleExponentExpr_default) {
 
     // Test for non-negative tdiff
     tDiff = 0.5;
-    expected = amp * (exp(-tDiff / tauRise) + exp(-tDiff / tauDecay));
+    // Double exponential: decay term minus rise term (corrected 2026-12-15;
+    // the function was changed to this form in Feb 2024, the test was not).
+    expected = amp * (exp(-tDiff / tauDecay) - exp(-tDiff / tauRise));
     ASSERT_NEAR(BG::NES::Simulator::SignalFunctions::DoubleExponentExpr(
                     amp, tauRise, tauDecay, tDiff),
                 expected, tol);

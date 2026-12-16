@@ -584,6 +584,19 @@ std::string SimulationRPCInterface::SetSTDP(std::string _JSONRequest) {
         return Handle.ErrResponse();
     }
 
+    // Optional: Mode = "Legacy" | "Nearest". Absent: the mode stays as it is.
+    auto ModeIt = Handle.ReqJSON().find("Mode");
+    if (ModeIt != Handle.ReqJSON().end()) {
+        if (ModeIt->is_string() && (ModeIt->get<std::string>() == "Legacy")) {
+            Handle.Sim()->STDPMode = Simulation::STDP_LEGACY;
+        } else if (ModeIt->is_string() && (ModeIt->get<std::string>() == "Nearest")) {
+            Handle.Sim()->STDPMode = Simulation::STDP_NEAREST;
+        } else {
+            Logger_->Log("Error: Invalid Mode in Simulation/SetSTDP (expected \"Legacy\" or \"Nearest\")", 7);
+            return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
+        }
+    }
+
     Handle.Sim()->STDP = DoSTDP;
 
     // Return Result ID
