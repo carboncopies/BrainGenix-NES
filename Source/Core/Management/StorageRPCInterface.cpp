@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <ctime>
 #include <chrono>
 #include <filesystem>
 
@@ -30,6 +32,22 @@ int64_t ToUnixSeconds(fs::file_time_type _Time) {
     auto SystemTime = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
         _Time - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
     return std::chrono::duration_cast<std::chrono::seconds>(SystemTime.time_since_epoch()).count();
+}
+
+// "2026-12-16T21:44:33Z" (NowUTC) -> Unix seconds; -1 when it is not that form.
+int64_t ISOToUnixSeconds(const nlohmann::json& _Value) {
+    if (!_Value.is_string()) {
+        return -1;
+    }
+    std::tm T{};
+    char Z = 0;
+    if (std::sscanf(_Value.get<std::string>().c_str(), "%4d-%2d-%2dT%2d:%2d:%2d%c",
+                    &T.tm_year, &T.tm_mon, &T.tm_mday, &T.tm_hour, &T.tm_min, &T.tm_sec, &Z) != 7 || Z != 'Z') {
+        return -1;
+    }
+    T.tm_year -= 1900;
+    T.tm_mon -= 1;
+    return int64_t(timegm(&T));
 }
 
 std::string Error(API::HandlerData& _Handle, API::BGStatusCode _Code, const std::string& _Why, BG::Common::Logger::LoggingSystem* _Logger, const std::string& _Route) {
@@ -218,7 +236,11 @@ std::string StorageRPCInterface::List(std::string _JSONRequest) {
         Item["ID"] = ID;
         Item["Owner"] = _Owner;
         Item["HasMetadata"] = HasMetadata;
-        Item["Modified"] = ToUnixSeconds(_Entry.last_write_time(E));
+        // A folder's own time changes whenever its metadata file is written,
+        // so use the time the metadata records for its content when it has one.
+        int64_t Modified = std::max(ISOToUnixSeconds(Nes.value("finished", nlohmann::json())),
+                                    ISOToUnixSeconds(Nes.value("last_modified", nlohmann::json())));
+        Item["Modified"] = Modified >= 0 ? Modified : ToUnixSeconds(_Entry.last_write_time(E));
         if (Nes.contains("created")) {
             Item["Created"] = Nes["created"];
         }

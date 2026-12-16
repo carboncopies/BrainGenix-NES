@@ -230,7 +230,7 @@ replays write metadata as usual, with `links.loaded_from` naming the save.
 
 | Route | Request | Reply | Who may |
 | --- | --- | --- | --- |
-| `Storage/List` | `Kind` (or `""` for all), optional `Owner`, `DoNotDelete` (true/false), `Tag`, `Simulation` (a SimulationUUID) | `Items`: each with `Kind`, `ID`, `Owner`, `HasMetadata`, `Created`, `Modified` (Unix seconds), `Outcome`, `TotalBytes`, `DoNotDelete`, `Tags`, `Links`, and `Batch`, `Sample`, `Description` when set; `InProgress` for Netmorph outputs; `Truncated` (more than 20,000 items) | anyone |
+| `Storage/List` | `Kind` (or `""` for all), optional `Owner`, `DoNotDelete` (true/false), `Tag`, `Simulation` (a SimulationUUID) | `Items`: each with `Kind`, `ID`, `Owner`, `HasMetadata`, `Created`, `Modified` (Unix seconds: when the content last changed, from `nes.finished` or `nes.last_modified` when known, else the file or folder time), `Outcome`, `TotalBytes`, `DoNotDelete`, `Tags`, `Links`, and `Batch`, `Sample`, `Description` when set; `InProgress` for Netmorph outputs; `Truncated` (more than 20,000 items) | anyone |
 | `Storage/GetMetadata` | `Kind`, `ID` | `Metadata` (the whole file; `{}` if none), `HasMetadata`, `Owner` | anyone |
 | `Storage/SetMetadata` | `Kind`, `ID`, `Fields` (object), optional `Remove` (list of keys) | `Metadata` after the change | owner or admin |
 | `Storage/SetDoNotDelete` | `Kind`, `ID`, `Value` (true/false), optional `Reason` | `Metadata` after the change | owner or admin |
@@ -280,10 +280,38 @@ has every route it knows.
 
 ## Existing data
 
-A one-time admin tool writes metadata for outputs made before NES 1.9.0, with
-`"backfilled": true`: the `nes` section from the folder, and `user` fields
-(batch, sample, parameters, scores) from the BEC ExpsDB files that describe
-them. The 700 mushroom-body outputs and the 700 Phase 0 autoassociative outputs
-are marked `do_not_delete` with the reason "results used in optimization".
-Older saves, models, renders and Neuroglancer datasets get a `nes` section
-only; their links are not known.
+`Tools/BackfillMetadata.py` writes metadata once for items made before NES
+1.9.0. It leaves every item that already has a metadata file alone, so it can
+be run again. Without `--write` it only reports what it would do.
+
+- Every item gets a `nes` section from what is on disk: kind, ID, owner,
+  `"backfilled": true`, `backfilled_at`, `file_count`, `total_bytes`,
+  `last_modified`, and for Netmorph outputs, saves and models the file list.
+  Files ending in `.zst` are listed with `"compressed": "zstd"` and their
+  compressed size, without a checksum; `--checksums` adds SHA-256 for the
+  other files. No `created`, `outcome` or links: those are not known.
+- Netmorph outputs named in an ExpsDB file (`--expsdb`, repeat for several)
+  also get `nes.netmorph_version`, `nes.nes_commit` and `nes.random_seed`, and
+  a `user` section: `batch` (the ExpsDB file name), `sample`, `modelname`,
+  `modelfile`, `parameters`, `scriptversion`, `batch_started` and `results`
+  (the scores the batch recorded).
+- `--mark <ExpsDB name>` marks `do_not_delete` the outputs behind that
+  ExpsDB's results: for each sample, its latest run with scores (else its
+  latest run). Earlier runs of a sample get metadata but no mark. The mark is
+  set by "backfill by <user>@<host>", with `--reason`.
+- Items changed in the last hour (`--skip-recent`) are skipped, as a run may
+  still be writing them. Run it after NES 1.9.0 is in place, while no batch
+  runs.
+
+The run planned for the shared NES storage marks the 700 mushroom-body outputs
+(`ExpsDB_nm2026.11.0`) and the 700 Phase 0 autoassociative outputs
+(`ExpsDB_phase0_nm2026.11.0`) with the reason "results used in optimization":
+
+```
+Tools/BackfillMetadata.py \
+  --expsdb ~/src/BrainEmulationChallenge/src/models/Drosophilla_model/ExpsDB_nm2026.11.0.json \
+  --expsdb ~/src/BrainEmulationChallenge/src/models/Drosophilla_model/ExpsDB.json \
+  --expsdb <Phase 0 worktree>/src/models/autoassociative/ExpsDB_phase0_nm2026.11.0.json \
+  --mark ExpsDB_nm2026.11.0 --mark ExpsDB_phase0_nm2026.11.0 \
+  --reason "results used in optimization"        # then again with --write
+```
