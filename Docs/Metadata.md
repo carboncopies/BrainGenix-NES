@@ -145,7 +145,7 @@ not data). Agreed keys, which tools rely on:
 | --- | --- | --- |
 | `batch`, `sample`, `description` | text or number | listings, the BrainGenix-Manager |
 | `tags` | list of text | `Storage/List` filter `Tag` |
-| `cell_types` | `{"by": "region" or "neuron", "map": {name: type}}` | the realism tester (instead of `--cell-types`) |
+| `cell_types` | `{"by": "region" or "neuron", "map": {name: type}}` | the realism tester, unless `--cell-types` or `--types-from` is given; for a model typed by region it reads each cell's region from the linked Netmorph output |
 
 `cell_types` maps Netmorph region names (`by: region`) or NES neuron names such
 as `KC-12` (`by: neuron`) to the experimenter's cell type. NES checks its shape
