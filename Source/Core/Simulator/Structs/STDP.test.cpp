@@ -242,7 +242,12 @@ TEST_F(STDPTest, test_Nearest_TurningStdpOnLater) {
     Sim->STDP = true;
     Fire(1, {25});
     Sim->RunFor(20.0f);
-    EXPECT_NEAR(Weight(0, 1), W0 + ExpectedDw(15, 0), 1e-6f); // pre 10 is still the nearest earlier arrival
+    EXPECT_NEAR(Weight(0, 1), W0, 1e-6f); // pre 10 came while STDP was off
+    Fire(0, {50});
+    Fire(1, {55});
+    Sim->RunFor(20.0f);
+    // arrival 50 pairs with post 25 (weakens), post 55 with arrival 50 (strengthens)
+    EXPECT_NEAR(Weight(0, 1), W0 + ExpectedDw(-25, 0) + ExpectedDw(5, 0), 1e-6f);
 }
 
 TEST_F(STDPTest, test_SwitchingToNearestLaterDoesNotReplayEarlierSpikes) {
@@ -254,11 +259,39 @@ TEST_F(STDPTest, test_SwitchingToNearestLaterDoesNotReplayEarlierSpikes) {
     Fire(1, {15});
     Sim->RunFor(20.0f);
     EXPECT_NEAR(Weight(0, 1), W0, 1e-6f);
-    Sim->SetSTDPMode(Simulation::STDP_NEAREST);
+    Sim->STDPMode = Simulation::STDP_NEAREST;
     Sim->STDP = true;
     Sim->RunFor(20.0f);
     EXPECT_NEAR(Weight(0, 1), W0, 1e-6f); // the pair 10/15 came before the switch
     Fire(1, {45});
     Sim->RunFor(20.0f);
-    EXPECT_NEAR(Weight(0, 1), W0 + ExpectedDw(35, 0), 1e-6f); // pre 10 is still the latest arrival
+    EXPECT_NEAR(Weight(0, 1), W0, 1e-6f); // pre 10 came before the switch
+}
+
+TEST_F(STDPTest, test_NearestIsTheDefault) {
+    EXPECT_EQ(Sim->STDPMode, int(Simulation::STDP_NEAREST));
+}
+
+TEST_F(STDPTest, test_Nearest_PairsWhileStdpWasOffAreNotApplied) {
+    Sim->STDPMode = Simulation::STDP_NEAREST;
+    Sim->STDP = false;
+    AddCells(2);
+    AddSynapse({0, 1});
+    Fire(0, {10});
+    Fire(1, {15});
+    Sim->RunFor(20.0f);
+    Sim->STDP = true;
+    Sim->RunFor(20.0f);
+    EXPECT_NEAR(Weight(0, 1), W0, 1e-6f);
+}
+
+TEST_F(STDPTest, test_Nearest_ReceptorAddedLaterDoesNotPairEarlierSpikes) {
+    Sim->STDPMode = Simulation::STDP_NEAREST;
+    AddCells(2);
+    Fire(0, {10});
+    Fire(1, {15});
+    Sim->RunFor(20.0f);
+    AddSynapse({0, 1});
+    Sim->RunFor(20.0f);
+    EXPECT_NEAR(Weight(0, 1), W0, 1e-6f);
 }

@@ -55,6 +55,9 @@ LIFCReceptorData::LIFCReceptorData(int _RID, Connections::LIFCReceptor * _RPtr, 
     STDP_Tau_pos = _RPtr->STDP_Tau_pos;
     STDP_Tau_neg = _RPtr->STDP_Tau_neg;
     STDP_Shift = _RPtr->STDP_Shift;
+    // A receptor added after spikes were recorded does not pair those spikes.
+    STDP_next_pre_idx = _SNPtr->TAct_ms.size();
+    STDP_next_post_idx = _DNPtr->TAct_ms.size();
     if (!dynamic_cast<LIFCNeuron*>(_SNPtr)->Sim.use_abstracted_LIF_receptors) {
         norm = Connections::compute_normalization(tau_rise_ms, tau_decay_ms);
     }
@@ -196,6 +199,12 @@ void LIFCReceptorData::STDP_Apply(float dt_ms) {
     
     weight += dw;
     weight = std::max(0.0f, std::min(1.0f, weight));
+}
+
+void LIFCReceptorData::STDP_Skip(float T_ms) {
+    STDP_Step(T_ms, false);
+    STDP_last_arrival_ms = -1e30f;
+    STDP_last_post_ms = -1e30f;
 }
 
 void LIFCReceptorData::STDP_Step(float T_ms, bool Apply) {

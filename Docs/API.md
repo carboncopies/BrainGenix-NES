@@ -609,13 +609,13 @@ units, typical values and the order in which to build a model are in
 
 ### Simulation - SetSTDP
  - Name: `Simulation/SetSTDP`  
- - Apply STDP to receptor weights during runs (default false). `Mode` chooses how spikes are paired: `Legacy` (default) or `Nearest` (both spike orders, presynaptic arrival time, independent of neuron order). Without `Mode`, the current mode is kept. See [LIFC.md](LIFC.md#stdp).
+ - Apply STDP to receptor weights during runs (default false). `Mode` chooses how spikes are paired: `Nearest` (default; both spike orders, presynaptic arrival time, independent of neuron order) or `Legacy` (NES before 2026-12: updates only at postsynaptic spikes). Without `Mode`, the current mode is kept. See [LIFC.md](LIFC.md#stdp).
  - Query: 
 ```json
     [
         SimulationID: int,
         DoSTDP: bool,
-        Mode: str ("Legacy" | "Nearest", optional)
+        Mode: str ("Nearest" | "Legacy", optional)
     ]
 ```
  - Response:

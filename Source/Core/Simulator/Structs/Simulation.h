@@ -123,11 +123,11 @@ public:
 
     bool STDP = false; // STDP simulation included when true
     enum STDPModeEnum: int {
-        STDP_LEGACY = 0,  // update at postsynaptic spikes only, with the presynaptic spike time (before 2026-12)
+        STDP_LEGACY = 0,  // update at postsynaptic spikes only, with the presynaptic spike time (NES before 2026-12)
         STDP_NEAREST = 1, // both spike orders, presynaptic arrival time, independent of neuron order
     };
-    int STDPMode = STDP_LEGACY;
-    void SetSTDPMode(int _Mode); // Switching to Nearest marks the spikes so far as processed
+    int STDPMode = STDP_NEAREST;
+    bool STDPNearestCaughtUp = false; // Nearest STDP has seen all spikes up to T_ms
     bool use_abstracted_LIF_receptors = true; // Abstracted functional receptors with LIFCNeuron
     bool triangulate_precise_spiketimes = false; // Use this with larger Dt_ms for better spike time precision
 

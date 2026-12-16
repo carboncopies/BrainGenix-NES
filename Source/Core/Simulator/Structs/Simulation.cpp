@@ -1761,17 +1761,6 @@ enum sim_methods {
     NUMsimmethods,
 };
 
-void Simulation::SetSTDPMode(int _Mode) {
-    if ((_Mode == STDP_NEAREST) && (STDPMode != STDP_NEAREST) && (SimNeuronClass == LIFCNEURONS)) {
-        // Spikes from before the switch are not paired with each other, so
-        // that they are not applied all at once at the next step.
-        for (auto & RData : LIFCReceptorDataVec) {
-            RData->STDP_Step(this->T_ms, false);
-        }
-    }
-    STDPMode = _Mode;
-}
-
 void Simulation::RunFor(float tRun_ms) {
     assert(Logger_ != nullptr);
     
@@ -1795,6 +1784,18 @@ void Simulation::RunFor(float tRun_ms) {
 
     // *** TODO: obtain this from an API call...
     sim_methods simmethod = simmethod_list_of_neurons;
+
+    // STDP in "Nearest" mode runs after all neurons were updated in a step,
+    // so that the order of neurons does not matter. When it starts (STDP
+    // turned on, or a switch to Nearest), spikes from before are skipped:
+    // activity while STDP was off never changes weights.
+    const bool NearestSTDP = STDP && (STDPMode == STDP_NEAREST) && (SimNeuronClass == LIFCNEURONS);
+    if (NearestSTDP && !STDPNearestCaughtUp) {
+        for (auto & RData : LIFCReceptorDataVec) {
+            RData->STDP_Skip(this->T_ms);
+        }
+    }
+    STDPNearestCaughtUp = NearestSTDP;
 
     unsigned long num_updates_called = 0;
     while (this->T_ms < tEnd_ms) {
@@ -1832,12 +1833,9 @@ void Simulation::RunFor(float tRun_ms) {
             // }
         }
 
-        // STDP in "Nearest" mode, after all neurons were updated, so that the
-        // order of neurons does not matter. With STDP off the spikes are
-        // still marked as processed.
-        if ((STDPMode == STDP_NEAREST) && (SimNeuronClass == LIFCNEURONS)) {
+        if (NearestSTDP) {
             for (auto & RData : LIFCReceptorDataVec) {
-                RData->STDP_Step(this->T_ms, STDP);
+                RData->STDP_Step(this->T_ms, true);
             }
         }
 

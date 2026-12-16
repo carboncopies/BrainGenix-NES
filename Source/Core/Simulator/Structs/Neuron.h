@@ -110,6 +110,7 @@ struct LIFCReceptorData: public ReceptorDataBase {
     //! false (STDP off) the spikes are only marked as processed, so that
     //! turning STDP on later does not pair spikes from before that.
     void STDP_Step(float T_ms, bool Apply);
+    void STDP_Skip(float T_ms); // Spikes up to T_ms are never paired, not even with later spikes
 
     std::string Show_Functional_Parameters();
 
