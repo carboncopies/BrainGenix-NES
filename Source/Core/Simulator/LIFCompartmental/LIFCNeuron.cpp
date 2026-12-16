@@ -333,7 +333,11 @@ void LIFCNeuron::update_membrane_potential_exponential_Euler_Cm() {
 }
 
 float LIFCNeuron::update_adaptive_threshold() {
-    h_spike += tDiff_ms * (1 - h_spike) / tau_h_ms;
+    // With no change per spike, h_spike stays 1 and the recovery time is not
+    // used: it may be 0 (dividing by it would make the threshold NaN).
+    if (dh_spike != 0.0f) {
+        h_spike += tDiff_ms * (1 - h_spike) / tau_h_ms;
+    }
     if (delta_floor_per_spike_mV > 0) {
         Vth_floor_mV -= tDiff_ms * (Vth_floor_mV - VAct_mV) / tau_floor_decay_ms;
     }

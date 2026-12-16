@@ -668,6 +668,11 @@ std::string ModelRPCInterface::LIFCNeuronCreate(std::string _JSONRequest) {
         Logger_->Log("Error: Unrecognized LIFC ADP Saturation Model", 7);
         return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
     }
+    std::string AdaptiveThresholdError = C.AdaptiveThresholdError();
+    if (!AdaptiveThresholdError.empty()) {
+        Logger_->Log("Error: LIFC neuron '" + C.Name + "': " + AdaptiveThresholdError, 7);
+        return Handle.ErrResponse(API::BGStatusCode::BGStatusInvalidParametersPassed);
+    }
 
     C.ID = Handle.Sim()->AddLIFCNeuron(C);
     if (C.ID < 0) {

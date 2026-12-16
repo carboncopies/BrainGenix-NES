@@ -470,6 +470,18 @@ std::string LIFCNeuronBase::str() const {
     return ss.str();
 }
 
+std::string LIFCNeuronBase::AdaptiveThresholdError() const {
+    // Written as !(x > 0) so that NaN is refused as well.
+    if ((AdaptiveThresholdDiffPerSpike != 0.0f) && !(AdaptiveTresholdRecoveryTime_ms > 0.0f)) {
+        return "AdaptiveTresholdRecoveryTime_ms must be > 0 when AdaptiveThresholdDiffPerSpike is not 0 (got "
+            + std::to_string(AdaptiveTresholdRecoveryTime_ms) + " ms)";
+    }
+    if ((AdaptiveThresholdFloorDeltaPerSpike_mV > 0.0f) && !(AdaptiveThresholdFloorRecoveryTime_ms > 0.0f)) {
+        return "AdaptiveThresholdFloorRecoveryTime_ms must be > 0 when AdaptiveThresholdFloorDeltaPerSpike_mV is > 0 (got "
+            + std::to_string(AdaptiveThresholdFloorRecoveryTime_ms) + " ms)";
+    }
+    return "";
+}
 
 std::string LIFCNeuronStructFlatHeader::str() const {
     std::stringstream ss;

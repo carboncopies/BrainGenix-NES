@@ -81,9 +81,7 @@ struct ModelSaveTest : testing::Test {
         N.SlowAfterHyperpolarizationDecay_ms = 300.0f;
         N.AfterDepolarizationRise_ms = 20.0f;
         N.AfterDepolarizationDecay_ms = 200.0f;
-        // LIFCNeuronBase has no defaults: with a recovery time of 0 the
-        // adaptive threshold becomes NaN and the cell never fires. Fixed
-        // threshold at SpikeThreshold_mV here.
+        // Fixed threshold at SpikeThreshold_mV: no change per spike, no floor rise.
         N.AdaptiveThresholdDiffPerSpike = 0.0f;
         N.AdaptiveTresholdRecoveryTime_ms = 50.0f;
         N.AdaptiveThresholdDiffPotential_mV = 0.0f;

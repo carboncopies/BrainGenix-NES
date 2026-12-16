@@ -360,6 +360,14 @@ struct LIFCNeuronBase {
     float AdaptiveThresholdFloorRecoveryTime_ms;
 
     std::string str() const;
+
+    //! Empty when the adaptive-threshold settings can be simulated; otherwise
+    //! says what is wrong. A threshold that changes per spike
+    //! (AdaptiveThresholdDiffPerSpike != 0) needs a recovery time > 0, and so
+    //! does a threshold floor that rises per spike
+    //! (AdaptiveThresholdFloorDeltaPerSpike_mV > 0). With the change per spike
+    //! at 0 the recovery time is not used and may be 0.
+    std::string AdaptiveThresholdError() const;
 };
 
 struct LIFCNeuronStructFlatHeader {
