@@ -38,6 +38,10 @@ Design decisions and their reasons:
 - Files are written to a temporary name and then renamed, so a reader never
   sees half a file.
 - Listings skip `*.metadata.json` files: they belong to the item beside them.
+- Renders used to go to `Renders/Simulation<ID>/`, a name reused after every
+  NES restart. Image handles now start with `Renders/<SimulationUUID>/`.
+  PythonClient 1.5.0 still saves downloaded images under the old local names
+  (`Simulation<ID>_Region<R>_Slice…`), so scripts that read them need no change.
 
 ## The file
 
@@ -117,9 +121,12 @@ guessed.
 | `partial` | any | `true` when the item existed before NES wrote metadata, and the file was started by a later change |
 | `backfilled` | any | `true` when the one-time backfill tool wrote it |
 
-Compressed outputs: `compress_netmorph_outputs.sh` renames files to
-`<name>.zst` and updates `files`. Checksums stay those of the uncompressed
-content.
+Compressed outputs: `compress_netmorph_outputs.sh` (BEC `Tools/`) compresses
+finished Netmorph output files to `<name>.zst` and updates `files`: each
+compressed entry gets the `.zst` name and its stored `bytes`,
+`"compressed": "zstd"` and `uncompressed_bytes`. Its `sha256` stays that of
+the uncompressed content (`zstd -dc <file> | sha256sum`). `total_bytes`
+becomes the stored size, and the change is recorded in `changes`.
 
 ### `client`
 
@@ -175,6 +182,13 @@ Netmorph output, linked to the save it replays.
 data. The mark is a promise that clean-up tools keep: they skip marked items
 and report them as kept. Deleting a marked item means clearing the mark first,
 which `changes` records.
+
+A clean-up tool finds the mark without NES: `metadata.json` in an item's
+folder, or `<file>.metadata.json` beside a save or model, with
+`"do_not_delete": {"value": true}`. The storage scan on the BrainGenix work
+server (`find_old_outputs.py`) leaves marked items out of its list of old data
+and totals them as kept. `Storage/List` with `DoNotDelete` gives the same set
+through the API.
 
 ### `changes`
 
