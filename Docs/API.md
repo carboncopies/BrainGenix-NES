@@ -56,7 +56,8 @@ We use JSON requests, so the route and example requests are listed below:
 ```json
     [
         StatusCode: ENUM_STATUS_CODE,
-        SimulationID: int
+        SimulationID: int,
+        SimulationUUID: str     (NES 1.9.1: the simulation's permanent ID, see Metadata.md)
     ]
 ```
 

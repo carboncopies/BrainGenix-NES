@@ -299,8 +299,13 @@ std::string SimulationRPCInterface::SimulationCreate(std::string _JSONRequest) {
         (void)ThreadIdx;
     }
 
-    // Return Result ID
-    return Handle.ResponseWithID("SimulationID", Sim->ID);
+    // Return the simulation's ID, and its permanent SimulationUUID (the ID its
+    // stored items record in their metadata links; see Docs/Metadata.md).
+    nlohmann::json ResponseJSON;
+    ResponseJSON["StatusCode"] = int(Handle.GetStatus());
+    ResponseJSON["SimulationID"] = Sim->ID;
+    ResponseJSON["SimulationUUID"] = Sim->UUID;
+    return Handle.ResponseAndStoreRequest(ResponseJSON);
 }
 
 std::string SimulationRPCInterface::SimulationReset(std::string _JSONRequest) {
