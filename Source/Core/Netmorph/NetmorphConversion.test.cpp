@@ -21,6 +21,8 @@
 #include <tuple>
 #include <vector>
 
+#include <unistd.h>
+
 #include <gtest/gtest.h>
 
 #include <BG/Common/Logger/Logger.h>
@@ -215,7 +217,8 @@ struct NetmorphConversionTest : testing::Test {
     static inline std::unique_ptr<BG::NES::Simulator::Simulation> Sim_{};
     static inline std::unique_ptr<BG::NES::Simulator::NetmorphParameters> Params_{};
     static inline std::string PreviousOutputBase{};
-    static constexpr const char* TestRoot = "/tmp/nes-netmorph-conversion-unit-test";
+    // One folder per process: ctest runs each test as its own process, in parallel.
+    static inline const std::string TestRoot = "/tmp/nes-netmorph-conversion-unit-test-" + std::to_string(::getpid());
 
     BG::Common::Logger::LoggingSystem& Logger = *Logger_;
     std::unique_ptr<BG::NES::Simulator::Simulation>& Sim = Sim_;
@@ -229,11 +232,11 @@ struct NetmorphConversionTest : testing::Test {
         Sim_->OwnerUsername = "netmorph-conversion-test";
         Sim_->SimNeuronClass = BG::NES::Simulator::LIFCNEURONS;
 
-        std::filesystem::create_directories(std::string(TestRoot) + "/netmorph");
+        std::filesystem::create_directories(TestRoot + "/netmorph");
         Params_ = std::make_unique<BG::NES::Simulator::NetmorphParameters>();
         Params_->Sim = Sim_.get();
         Params_->ModelContent = SmallLIFCModel;
-        Params_->OutputDirectory = std::string(TestRoot) + "/netmorph/";
+        Params_->OutputDirectory = TestRoot + "/netmorph/";
         Params_->BlenderExecPath = "";
         Params_->Progress_percent = 0;
         BG::NES::Simulator::ExecuteNetmorphOperation(Logger_, Params_.get());

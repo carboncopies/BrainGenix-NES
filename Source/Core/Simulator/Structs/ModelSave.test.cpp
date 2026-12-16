@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 #include <gtest/gtest.h>
 
 #include <BG/Common/Logger/Logger.h>
@@ -30,7 +32,8 @@
 struct ModelSaveTest : testing::Test {
     BG::Common::Logger::LoggingSystem Logger;
     std::unique_ptr<BG::NES::Simulator::Simulation> testSimulation{};
-    std::string TestRoot = "/tmp/nes-modelsave-unit-test";
+    // One folder per process: ctest runs each test as its own process, in parallel.
+    std::string TestRoot = "/tmp/nes-modelsave-unit-test-" + std::to_string(::getpid());
     std::string PreviousOutputBase{};
 
     void SetUp() override {
