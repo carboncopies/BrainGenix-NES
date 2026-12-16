@@ -97,9 +97,32 @@ struct LIFCReceptorData: public ReceptorDataBase {
 
     void Update_Conductance(float t, float Vm);
 
+    //! Legacy STDP (STDP mode "Legacy"): called when the postsynaptic neuron
+    //! fires, paired with the presynaptic neuron's last spike time.
     void STDP_Update(float tfire);
 
+    //! STDP mode "Nearest": called once per time step, after all neurons were
+    //! updated, so the result does not depend on neuron order. Processes, in
+    //! time order, the postsynaptic spikes and the arrivals of presynaptic
+    //! spikes at the synapse (spike time + onset_delay_ms) up to T_ms. A
+    //! postsynaptic spike is paired with the latest arrival at or before it,
+    //! an arrival with the latest postsynaptic spike before it. With Apply
+    //! false (STDP off) the spikes are only marked as processed, so that
+    //! turning STDP on later does not pair spikes from before that.
+    void STDP_Step(float T_ms, bool Apply);
+
     std::string Show_Functional_Parameters();
+
+private:
+    //! Weight change for the pairing interval dt_ms = t_post - t_arrival.
+    void STDP_Apply(float dt_ms);
+
+    // State of STDP_Step.
+    size_t STDP_next_pre_idx = 0;  // next presynaptic spike whose arrival is not yet processed
+    size_t STDP_next_post_idx = 0; // next postsynaptic spike not yet processed
+    float STDP_last_arrival_ms = -1.0e30f;
+    float STDP_last_post_ms = -1.0e30f;
+public:
 
 };
 

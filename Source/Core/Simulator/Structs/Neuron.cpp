@@ -49,6 +49,12 @@ LIFCReceptorData::LIFCReceptorData(int _RID, Connections::LIFCReceptor * _RPtr, 
     tau_rise_ms = _RPtr->PSPRise_ms;
     tau_decay_ms = _RPtr->PSPDecay_ms;
     onset_delay_ms = _RPtr->OnsetDelay_ms;
+    // Without grouping these are not replaced by medians, so they must be set here.
+    STDP_A_pos = _RPtr->STDP_A_pos;
+    STDP_A_neg = _RPtr->STDP_A_neg;
+    STDP_Tau_pos = _RPtr->STDP_Tau_pos;
+    STDP_Tau_neg = _RPtr->STDP_Tau_neg;
+    STDP_Shift = _RPtr->STDP_Shift;
     if (!dynamic_cast<LIFCNeuron*>(_SNPtr)->Sim.use_abstracted_LIF_receptors) {
         norm = Connections::compute_normalization(tau_rise_ms, tau_decay_ms);
     }
@@ -165,11 +171,15 @@ void LIFCReceptorData::STDP_Update(float tfire) {
     float t_pre = static_cast<LIFCNeuron*>(SrcNeuronPtr)->t_last_spike;
     if (t_pre < 0) return;
     
+    STDP_Apply(tfire - t_pre);
+}
+
+void LIFCReceptorData::STDP_Apply(float dt_ms) {
     float dt_spikes;
     if (STDP_Method() == Connections::STDPANTIHEBBIAN) {
-        dt_spikes = t_pre - tfire;
+        dt_spikes = -dt_ms;
     } else {
-        dt_spikes = tfire - t_pre;
+        dt_spikes = dt_ms;
     }
     dt_spikes -= STDP_Shift;
     
@@ -186,6 +196,37 @@ void LIFCReceptorData::STDP_Update(float tfire) {
     
     weight += dw;
     weight = std::max(0.0f, std::min(1.0f, weight));
+}
+
+void LIFCReceptorData::STDP_Step(float T_ms, bool Apply) {
+    if (STDP_Method() == Connections::STDPNONE) return;
+
+    const std::vector<float> & pre = SrcNeuronPtr->TAct_ms;
+    const std::vector<float> & post = DstNeuronPtr->TAct_ms;
+    if (STDP_next_pre_idx > pre.size()) STDP_next_pre_idx = pre.size();
+    if (STDP_next_post_idx > post.size()) STDP_next_post_idx = post.size();
+
+    while (true) {
+        bool have_arrival = (STDP_next_pre_idx < pre.size()) && (pre[STDP_next_pre_idx] + onset_delay_ms <= T_ms);
+        bool have_post = (STDP_next_post_idx < post.size()) && (post[STDP_next_post_idx] <= T_ms);
+        if (!have_arrival && !have_post) return;
+
+        float t_arrival = have_arrival ? pre[STDP_next_pre_idx] + onset_delay_ms : 0.0f;
+        float t_post = have_post ? post[STDP_next_post_idx] : 0.0f;
+
+        // An arrival at the same time as a postsynaptic spike is processed
+        // first, so that the pair is counted once, by the postsynaptic spike
+        // (interval 0).
+        if (have_arrival && ((!have_post) || (t_arrival <= t_post))) {
+            if (Apply && (STDP_last_post_ms > -1.0e29f)) STDP_Apply(STDP_last_post_ms - t_arrival); // post before arrival: interval < 0
+            STDP_last_arrival_ms = t_arrival;
+            STDP_next_pre_idx++;
+        } else {
+            if (Apply && (STDP_last_arrival_ms > -1.0e29f)) STDP_Apply(t_post - STDP_last_arrival_ms); // arrival before post: interval >= 0
+            STDP_last_post_ms = t_post;
+            STDP_next_post_idx++;
+        }
+    }
 }
 
 std::string LIFCReceptorData::Show_Functional_Parameters() {

@@ -206,8 +206,8 @@ void LIFCNeuron::spike(float tfire) {
         a_ADP -= ADP_depletion;
     }
     
-    // STDP
-    if (Sim.STDP) {
+    // STDP (legacy mode; the "Nearest" mode runs in Simulation::RunFor after all neurons are updated)
+    if (Sim.STDP && (Sim.STDPMode == Simulation::STDP_LEGACY)) {
         for (auto& RDataptr : LIFCReceptorDataVec) {
             RDataptr->STDP_Update(tfire);
         }

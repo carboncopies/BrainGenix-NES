@@ -122,6 +122,11 @@ public:
     std::vector<float> TRecorded_ms{};
 
     bool STDP = false; // STDP simulation included when true
+    enum STDPModeEnum: int {
+        STDP_LEGACY = 0,  // update at postsynaptic spikes only, with the presynaptic spike time (before 2026-12)
+        STDP_NEAREST = 1, // both spike orders, presynaptic arrival time, independent of neuron order
+    };
+    int STDPMode = STDP_LEGACY;
     bool use_abstracted_LIF_receptors = true; // Abstracted functional receptors with LIFCNeuron
     bool triangulate_precise_spiketimes = false; // Use this with larger Dt_ms for better spike time precision
 

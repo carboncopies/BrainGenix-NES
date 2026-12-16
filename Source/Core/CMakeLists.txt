@@ -302,6 +302,7 @@ set(UNITTEST_SOURCES
   ${SRC_DIR}/Core/Simulator/Structs/SignalFunctions.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/ModelSave.test.cpp
   ${SRC_DIR}/Core/Simulator/LIFCompartmental/LIFCNeuron.test.cpp
+  ${SRC_DIR}/Core/Simulator/Structs/STDP.test.cpp
   ${SRC_DIR}/Core/Netmorph/NetmorphConversion.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/SynTrQuantalRelease.test.cpp
 )

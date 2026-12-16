@@ -1821,6 +1821,15 @@ void Simulation::RunFor(float tRun_ms) {
             // }
         }
 
+        // STDP in "Nearest" mode, after all neurons were updated, so that the
+        // order of neurons does not matter. With STDP off the spikes are
+        // still marked as processed.
+        if ((STDPMode == STDP_NEAREST) && (SimNeuronClass == LIFCNEURONS)) {
+            for (auto & RData : LIFCReceptorDataVec) {
+                RData->STDP_Step(this->T_ms, STDP);
+            }
+        }
+
         // Carry out simulated instrument recordings
         if (InstrumentsAreRecording()) {
             this->TInstruments_ms.emplace_back(this->T_ms);
