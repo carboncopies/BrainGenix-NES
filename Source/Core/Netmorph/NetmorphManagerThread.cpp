@@ -33,6 +33,8 @@
 #include <Simulator/Structs/BS.h>
 #include <Simulator/Structs/Neuron.h>
 #include <Simulator/Structs/Simulation.h>
+#include <Simulator/SimpleCompartmental/SCNeuron.h>
+#include <Simulator/LIFCompartmental/LIFCNeuron.h>
 
 
 namespace BG {
@@ -151,6 +153,9 @@ public:
                 N.DendriteCompartmentIDs.emplace_back(C.ID);
             }
             fs->cache.i = C.ID;
+            // Segments are visited parent first; a root segment's parent is the soma.
+            int ParentID = fs->Parent() ? fs->Parent()->cache.i : (N.SomaCompartmentIDs.empty() ? -1 : N.SomaCompartmentIDs.front());
+            _Params.Sim->SetCompartmentParent(C.ID, ParentID);
         }
 
     }
@@ -213,6 +218,9 @@ public:
                 N.DendriteCompartmentIDs.emplace_back(C.ID);
             }
             fs->cache.i = C.ID;
+            // Segments are visited parent first; a root segment's parent is the soma.
+            int ParentID = fs->Parent() ? fs->Parent()->cache.i : (N.SomaCompartmentIDs.empty() ? -1 : N.SomaCompartmentIDs.front());
+            _Params.Sim->SetCompartmentParent(C.ID, ParentID);
         }
 
     }
@@ -257,26 +265,32 @@ public:
     size_t num_errors = 0;
     SynapseBuild(NetmorphParameters& Params, const PSPTiming& _psp_timing): _Params(Params), psp_timing(_psp_timing) {}
     virtual void op(synapse* s) {
-        // Morphology shape.
-        Geometries::Box S;
-        // *** This needs better detailing to take what are clearly pre-
-        //     and postsynaptic locations and to transform them into a
-        //     morphology for synapses, with spines, terminals and receptors.
+        // Morphology shape: one box per Netmorph synapse structure, shared by
+        // the receptors (e.g. AMPA and NMDA) of that synapse.
+        int shape_id = s->Structure()->cache.i;
+        if (shape_id < 0) {
+            Geometries::Box S;
+            // *** This needs better detailing to take what are clearly pre-
+            //     and postsynaptic locations and to transform them into a
+            //     morphology for synapses, with spines, terminals and receptors.
 
-        auto center = (s->Structure()->P0 + s->Structure()->P1)/2.0;
-        double x_absdiff = fabs(s->Structure()->P0.X() - s->Structure()->P1.X());
-        double y_absdiff = fabs(s->Structure()->P0.Y() - s->Structure()->P1.Y());
-        double z_absdiff = fabs(s->Structure()->P0.Z() - s->Structure()->P1.Z());
-        S.Center_um.x = center.X();
-        S.Center_um.y = center.Y();
-        S.Center_um.z = center.Z();
-        S.Dims_um.x = x_absdiff;
-        S.Dims_um.y = y_absdiff;
-        S.Dims_um.z = z_absdiff;
-        // S.Rotations_rad = ...;
-        S.Name = "synbox";
+            auto center = (s->Structure()->P0 + s->Structure()->P1)/2.0;
+            double x_absdiff = fabs(s->Structure()->P0.X() - s->Structure()->P1.X());
+            double y_absdiff = fabs(s->Structure()->P0.Y() - s->Structure()->P1.Y());
+            double z_absdiff = fabs(s->Structure()->P0.Z() - s->Structure()->P1.Z());
+            S.Center_um.x = center.X();
+            S.Center_um.y = center.Y();
+            S.Center_um.z = center.Z();
+            S.Dims_um.x = x_absdiff;
+            S.Dims_um.y = y_absdiff;
+            S.Dims_um.z = z_absdiff;
+            // S.Rotations_rad = ...;
+            S.Name = "synbox";
 
-        S.ID = _Params.Sim->AddBox(S);
+            S.ID = _Params.Sim->AddBox(S);
+            s->Structure()->cache.i = S.ID;
+            shape_id = S.ID;
+        }
 
         // Morphology compartment.
         Connections::Receptor C;
@@ -293,7 +307,7 @@ public:
             return;
         }
 
-        C.ShapeID = S.ID;
+        C.ShapeID = shape_id;
 
         // Dynamics compartment.
         // *** This should probably set in accordance with receptor types and
@@ -464,7 +478,7 @@ public:
             // S.Rotations_rad = ...;
             S.Name = "synbox";
 
-            S.ID = _Params.Sim->AddBox(S); // *** WE DO NOT NEED TO ADD MULTIPLE BOXES (MORPHOLOGIES) FOR COLOCATED RECEPTORS!
+            S.ID = _Params.Sim->AddBox(S); // One box for all receptors of this synapse structure.
             s->Structure()->cache.i = S.ID;
             shape_id = S.ID;
             #ifdef SPINES_TEST
@@ -558,6 +572,104 @@ public:
     }
 };
 
+class CountSegments: public fibre_tree_op {
+public:
+    size_t num_segments = 0;
+    virtual void op(fibre_segment* fs) { num_segments++; }
+};
+
+class CountSynapses: public synapse_tree_op {
+public:
+    size_t num_synapses = 0;
+    virtual void op(synapse* s) { num_synapses++; }
+};
+
+/**
+ * Checks a finished conversion against the Netmorph network: one NES
+ * neuron per Netmorph neuron, one neurite compartment per fibre segment,
+ * each compartment in exactly one list of one neuron, one receptor per
+ * Netmorph synapse, and each receptor from an axon compartment to a
+ * dendrite compartment. Returns false (and logs why) on any mismatch.
+ */
+template <class NeuronT, class ReceptorVec>
+bool CheckConversion(NetmorphParameters& _Params, network& Net, size_t NeuronsBefore, size_t NumCompartments, const ReceptorVec& Receptors, size_t ReceptorsBefore) {
+    Simulation* Sim = _Params.Sim;
+    auto Log = [Sim](const std::string& _Msg, int _Level) { Sim->Logger_->Log("Conversion check: " + _Msg, _Level); };
+    size_t num_errors = 0;
+
+    CountSegments segments;
+    Net.tree_op(segments);
+    CountSynapses synapses;
+    Net.synapse_op(synapses);
+    size_t netmorph_neurons = Net.PLLRoot<neuron>::length();
+
+    enum { SOMA = 0, DENDRITE = 1, AXON = 2 };
+    std::vector<int> owner(NumCompartments, -1), kind(NumCompartments, -1), seen(NumCompartments, 0);
+    size_t neurons = 0, neurites = 0, out_of_range = 0;
+    for (size_t i = NeuronsBefore; i < Sim->Neurons.size(); i++) {
+        NeuronT* NPtr = dynamic_cast<NeuronT*>(Sim->Neurons[i].get());
+        if (!NPtr) continue;
+        neurons++;
+        auto mark = [&](const std::vector<int>& _IDs, int _Kind) {
+            for (int c : _IDs) {
+                if ((c < 0) || (size_t(c) >= NumCompartments)) { out_of_range++; continue; }
+                seen[c]++;
+                owner[c] = int(i);
+                kind[c] = _Kind;
+            }
+        };
+        mark(NPtr->build_data.SomaCompartmentIDs, SOMA);
+        mark(NPtr->build_data.DendriteCompartmentIDs, DENDRITE);
+        mark(NPtr->build_data.AxonCompartmentIDs, AXON);
+        neurites += NPtr->build_data.DendriteCompartmentIDs.size() + NPtr->build_data.AxonCompartmentIDs.size();
+    }
+    size_t in_two_lists = 0;
+    for (int n : seen) if (n > 1) in_two_lists++;
+
+    if (neurons != netmorph_neurons) {
+        num_errors++;
+        Log(std::to_string(netmorph_neurons) + " Netmorph neurons, but " + std::to_string(neurons) + " NES neurons built.", 7);
+    }
+    if (neurites != segments.num_segments) {
+        num_errors++;
+        Log(std::to_string(segments.num_segments) + " Netmorph fibre segments, but " + std::to_string(neurites) + " neurite compartments.", 7);
+    }
+    if (in_two_lists > 0) {
+        num_errors++;
+        Log(std::to_string(in_two_lists) + " compartments are listed more than once.", 7);
+    }
+    if (out_of_range > 0) {
+        num_errors++;
+        Log(std::to_string(out_of_range) + " compartment IDs in neuron lists are not valid.", 7);
+    }
+
+    size_t receptors = Receptors.size() - ReceptorsBefore;
+    size_t bad_source = 0, bad_destination = 0;
+    for (size_t r = ReceptorsBefore; r < Receptors.size(); r++) {
+        int src = Receptors[r]->SourceCompartmentID;
+        int dst = Receptors[r]->DestinationCompartmentID;
+        if ((src < 0) || (size_t(src) >= NumCompartments) || (kind[src] != AXON)) bad_source++;
+        if ((dst < 0) || (size_t(dst) >= NumCompartments) || (kind[dst] != DENDRITE)) bad_destination++;
+    }
+    if (receptors != synapses.num_synapses) {
+        num_errors++;
+        Log(std::to_string(synapses.num_synapses) + " Netmorph synapses, but " + std::to_string(receptors) + " receptors.", 7);
+    }
+    if (bad_source > 0) {
+        num_errors++;
+        Log(std::to_string(bad_source) + " receptors do not start on an axon compartment.", 7);
+    }
+    if (bad_destination > 0) {
+        num_errors++;
+        Log(std::to_string(bad_destination) + " receptors do not end on a dendrite compartment.", 7);
+    }
+
+    if (num_errors == 0) {
+        Log(std::to_string(neurons) + " neurons, " + std::to_string(neurites) + " neurite compartments, " + std::to_string(receptors) + " receptors: all match Netmorph.", 5);
+    }
+    return num_errors == 0;
+}
+
 class NeuronBuild: public neuron_list_op {
 public:
     NetmorphParameters& _Params;
@@ -565,12 +677,39 @@ public:
     const PSPTiming& psp_timing;
     size_t num_errors = 0;
     std::map<long, int> NetmorphNeuronID2NESNeuronIDMap;
+    long netmorph_index = -1; // Row of the neuron being built in Netmorph's .neurons list
+    std::map<std::string, int> neurons_in_region;
     NeuronBuild(NetmorphParameters& Params, const DynamicPars& _dynpars, const PSPTiming& _psp_timing): _Params(Params), dynpars(_dynpars), psp_timing(_psp_timing) {}
+
+    //! Called first for each neuron: readable name <region>-<k>, with k
+    //! counting the neurons of that region in Netmorph's order (the order of
+    //! its .neurons list). Netmorph calls neurons outside regions "universal".
+    std::string next_neuron_name(neuron* n) {
+        netmorph_index++;
+        network& Net = *(_Params.Result.net);
+        int regnum = Net.Regions().find(*n);
+        std::string region_name = "universal";
+        if (regnum >= 0) {
+            region* r = Net.Regions().el(regnum);
+            if (r) region_name = r->Name().chars();
+        }
+        int k = neurons_in_region[region_name]++;
+        return region_name + "-" + std::to_string(k);
+    }
+    //! Called after the NES neuron was added.
+    void store_origin(neuron* n, int NESNeuronID) {
+        NeuronOrigin O;
+        O.NetmorphIndex = int(netmorph_index);
+        O.NetmorphLabel = n->label().chars();
+        O.MorphologicalType = n->TypeChars();
+        _Params.Sim->SetNeuronOrigin(NESNeuronID, O);
+        NetmorphNeuronID2NESNeuronIDMap[n->numerical_ID()] = NESNeuronID;
+    }
     virtual void op(neuron* n) {
 
         // 0. Prepare neuron scaffold with lists.
         CoreStructs::SCNeuronStruct N;
-        N.Name = std::to_string(uint64_t(n));
+        N.Name = next_neuron_name(n);
         N.MembranePotential_mV = dynpars.neuron_Vm_mV;
         N.RestingPotential_mV = dynpars.neuron_Vrest_mV;
         N.SpikeThreshold_mV = dynpars.neuron_Vact_mV;
@@ -632,7 +771,7 @@ public:
         }
 
         // Store NES Neuron ID and Netmorph numerical ID pair for later use.
-        NetmorphNeuronID2NESNeuronIDMap[n->numerical_ID()] = N.ID;
+        store_origin(n, N.ID);
 
     }
     void logerrors() const {
@@ -733,7 +872,7 @@ public:
             static_cast<CoreStructs::LIFCNeuronBase&>(N) = LIFCpars.principal;
         }
 
-        N.Name = std::to_string(uint64_t(n));
+        N.Name = next_neuron_name(n);
 
         // 1. Build soma spheres.
         Geometries::Sphere S;
@@ -788,7 +927,7 @@ public:
         }
 
         // Store NES Neuron ID and Netmorph numerical ID pair for later use.
-        NetmorphNeuronID2NESNeuronIDMap[n->numerical_ID()] = N.ID;
+        store_origin(n, N.ID);
 
     }
 };
@@ -860,6 +999,8 @@ bool BuildFromNetmorphNetwork(NetmorphParameters& _Params) {
     PSPTiming psp_timing;
 
     network& Net = *(_Params.Result.net);
+    const size_t NeuronsBefore = _Params.Sim->Neurons.size();
+    const size_t ReceptorsBefore = _Params.Sim->Receptors.size();
 
     // Make sure the common cache integer values of all fiber segments are
     // initialized to -1.
@@ -882,6 +1023,12 @@ bool BuildFromNetmorphNetwork(NetmorphParameters& _Params) {
     // FindUnParsedSegments findunparsed(_Params);
     // Net.tree_op(findunparsed);
 
+    // Make sure the common cache integer values of all synapse_structure segments
+    // are initialized to -1 (Netmorph leaves them uninitialized).
+    set_synstruc_cache_int synop;
+    synop.value = -1;
+    Net.synapse_op(synop);
+
     // Synapses need to be processed after all segments have received IDs.
     SynapseBuild synapse_build(_Params, psp_timing);
     Net.synapse_op(synapse_build);
@@ -890,6 +1037,11 @@ bool BuildFromNetmorphNetwork(NetmorphParameters& _Params) {
     RegionBuild region_build(_Params, neuron_build);
     Net.region_op(region_build);
     region_build.logerrors();
+
+    if (!CheckConversion<SCNeuron>(_Params, Net, NeuronsBefore, _Params.Sim->BSCompartments.size(), _Params.Sim->Receptors, ReceptorsBefore)) {
+        NETMORPH_PARAMS_FAIL("Build NES model based on Netmorph output: the conversion check failed (see the errors above).");
+        return false;
+    }
 
     NETMORPH_PARAMS_SUCCESS("Build NES model based on Netmorph output.");
     return true;
@@ -912,6 +1064,9 @@ bool BuildLIFCFromNetmorphNetwork(NetmorphParameters& _Params) {
     CountUnParsedSegments unparsed_pre(_Params);
     Net.tree_op(unparsed_pre);
     unparsed_pre.log();
+
+    const size_t NeuronsBefore = _Params.Sim->Neurons.size();
+    const size_t ReceptorsBefore = _Params.Sim->LIFCReceptors.size();
 
     LIFCNeuronBuild neuron_build(_Params, LIFCpars);
     Net.neuron_op(neuron_build);
@@ -941,6 +1096,11 @@ bool BuildLIFCFromNetmorphNetwork(NetmorphParameters& _Params) {
     RegionBuild region_build(_Params, neuron_build);
     Net.region_op(region_build);
     region_build.logerrors();
+
+    if (!CheckConversion<LIFCNeuron>(_Params, Net, NeuronsBefore, _Params.Sim->LIFCCompartments.size(), _Params.Sim->LIFCReceptors, ReceptorsBefore)) {
+        NETMORPH_PARAMS_FAIL("Build NES model based on Netmorph output: the conversion check failed (see the errors above).");
+        return false;
+    }
 
     NETMORPH_PARAMS_SUCCESS("Build NES model based on Netmorph output.");
     return true;

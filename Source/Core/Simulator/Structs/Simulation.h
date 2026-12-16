@@ -34,6 +34,7 @@
 #include <Simulator/Geometries/VecTools.h>
 #include <Simulator/Structs/BS.h>
 #include <Simulator/Structs/LIFC.h>
+#include <Simulator/Structs/ModelFile.h>
 #include <Simulator/Structs/NeuralCircuit.h>
 #include <Simulator/Structs/Neuron.h>
 #include <Simulator/Structs/PatchClampADC.h>
@@ -159,6 +160,14 @@ public:
     std::vector<Compartments::BS> BSCompartments;
     std::vector<Compartments::LIFC> LIFCCompartments;
     std::map<int, int> NeuronByCompartment; // Fast look-up map built while creating neurons.
+
+    // Saved in model files of version 1 (see Docs/SaveModel.md). Index =
+    // neuron ID or compartment ID; shorter vectors mean "not known".
+    std::vector<NeuronOrigin> NeuronOrigins;
+    std::vector<int> CompartmentParentIDs; // -1: none (soma) or not known
+    void SetNeuronOrigin(int _NeuronID, const NeuronOrigin& _Origin);
+    void SetCompartmentParent(int _CompartmentID, int _ParentID);
+    bool SaveModel(const std::string& Name, uint32_t FormatVersion); // FormatVersion 0 writes the old format
 
     std::vector<std::shared_ptr<CoreStructs::Neuron>> Neurons; /** List of neurons, index is their id. Notice that this takes a Neuron base class object (not BSNeuron and other derivatives). */
 

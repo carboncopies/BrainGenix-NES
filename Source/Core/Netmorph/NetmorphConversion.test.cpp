@@ -3,7 +3,7 @@
 //=================================================================//
 
 /*
-    Description: Unit tests for the Netmorph -> NES (LIFC) conversion: every
+    Description: Unit tests for the Netmorph -> NES (LIFC, and SC) conversion: every
                  neurite segment is stored once, with its axon/dendrite label,
                  receptors connect axon to dendrite compartments, colocated
                  receptors share one synapse shape, and ModelSave/ModelLoad
@@ -29,6 +29,7 @@
 #include <Netmorph/NetmorphManagerThread.h>
 #include <Netmorph/NetmorphParameters.h>
 #include <Simulator/LIFCompartmental/LIFCNeuron.h>
+#include <Simulator/SimpleCompartmental/SCNeuron.h>
 #include <Simulator/Structs/Simulation.h>
 #include <Simulator/Structs/RecordingElectrode.h>
 #include <Simulator/Structs/CalciumImaging.h>
@@ -339,4 +340,122 @@ TEST_F(NetmorphConversionTest, test_ModelSaveLoadKeepsLabelsAndReceptors) {
     }
     EXPECT_EQ(Loaded->LIFCCompartments.size(), Sim->LIFCCompartments.size());
     EXPECT_EQ(Loaded->Regions.size(), Sim->Regions.size());
+
+    // Version 1: names, Netmorph origins and compartment parents.
+    ASSERT_EQ(Loaded->NeuronOrigins.size(), Sim->Neurons.size());
+    for (size_t k = 0; k < Sim->Neurons.size(); k++) {
+        auto* B = static_cast<BG::NES::Simulator::LIFCNeuron*>(Sim->Neurons[k].get());
+        auto* A = static_cast<BG::NES::Simulator::LIFCNeuron*>(Loaded->Neurons[k].get());
+        EXPECT_EQ(A->build_data.Name, B->build_data.Name);
+        EXPECT_EQ(Loaded->NeuronOrigins[k].NetmorphIndex, Sim->NeuronOrigins[k].NetmorphIndex);
+        EXPECT_EQ(Loaded->NeuronOrigins[k].NetmorphLabel, Sim->NeuronOrigins[k].NetmorphLabel);
+        EXPECT_EQ(Loaded->NeuronOrigins[k].MorphologicalType, Sim->NeuronOrigins[k].MorphologicalType);
+    }
+    std::vector<int> ParentsBefore = Sim->CompartmentParentIDs;
+    ParentsBefore.resize(Sim->LIFCCompartments.size(), -1);
+    EXPECT_EQ(Loaded->CompartmentParentIDs, ParentsBefore);
+}
+
+TEST_F(NetmorphConversionTest, test_ReadableNamesAndNetmorphOrigins) {
+    ASSERT_TRUE(Params->Result.Status);
+    network& Net = *(Params->Result.net);
+    ASSERT_EQ(Sim->NeuronOrigins.size(), Sim->Neurons.size());
+    std::map<std::string, int> InRegion;
+    std::set<std::string> Names;
+    size_t k = 0;
+    PLL_LOOP_FORWARD(neuron, Net.PLLRoot<neuron>::head(), 1) {
+        ASSERT_LT(k, Sim->Neurons.size());
+        int r = Net.Regions().find(*e);
+        std::string Region = (r >= 0) ? std::string(Net.Regions().el(r)->Name().chars()) : "universal";
+        std::string Expected = Region + "-" + std::to_string(InRegion[Region]++);
+        auto* N = static_cast<BG::NES::Simulator::LIFCNeuron*>(Sim->Neurons[k].get());
+        EXPECT_EQ(N->build_data.Name, Expected) << "neuron " << k;
+        Names.insert(N->build_data.Name);
+        EXPECT_EQ(Sim->NeuronOrigins[k].NetmorphIndex, int(k));
+        EXPECT_EQ(Sim->NeuronOrigins[k].NetmorphLabel, std::string(e->label().chars()));
+        EXPECT_EQ(Sim->NeuronOrigins[k].MorphologicalType, std::string(e->TypeChars()));
+        k++;
+    }
+    EXPECT_EQ(Names, (std::set<std::string>{"PyrIn-0", "PyrIn-1", "PyrIn-2", "Int-0", "Int-1", "Int-2", "PyrMid-0", "PyrMid-1", "PyrMid-2"}));
+}
+
+TEST_F(NetmorphConversionTest, test_CompartmentParentsFollowTheNeuriteTrees) {
+    ASSERT_TRUE(Params->Result.Status);
+    network& Net = *(Params->Result.net);
+    std::vector<NeuronLists> Lists = GetLists(*Sim);
+    auto Parent = [&](int c) { return (size_t(c) < Sim->CompartmentParentIDs.size()) ? Sim->CompartmentParentIDs[c] : -1; };
+    size_t k = 0;
+    PLL_LOOP_FORWARD(neuron, Net.PLLRoot<neuron>::head(), 1) {
+        ASSERT_LT(k, Lists.size());
+        const NeuronLists& L = Lists[k];
+        ASSERT_EQ(L.Soma.size(), 1u);
+        int Soma = L.Soma[0];
+        EXPECT_EQ(Parent(Soma), -1);
+        for (auto [List, Trees] : {std::make_pair(&L.Dendrites, e->InputStructure()->length()),
+                                   std::make_pair(&L.Axons, e->OutputStructure()->length())}) {
+            std::set<int> Same(List->begin(), List->end());
+            size_t Roots = 0;
+            for (int c : *List) {
+                int p = Parent(c);
+                if (p == Soma) { Roots++; continue; }
+                EXPECT_TRUE(Same.count(p)) << "compartment " << c << " has parent " << p << " outside its tree";
+                EXPECT_LT(p, c) << "parents are built before their branches";
+            }
+            EXPECT_EQ(Roots, size_t(Trees)) << "neuron " << k << ": one root segment per tree";
+        }
+        k++;
+    }
+}
+
+//! The same network, converted to SC neurons.
+struct NetmorphSCConversionTest : testing::Test {
+    static inline BG::Common::Logger::LoggingSystem* Logger_ = nullptr;
+    static inline std::unique_ptr<BG::NES::Simulator::Simulation> Sim_{};
+    static inline std::unique_ptr<BG::NES::Simulator::NetmorphParameters> Params_{};
+    static inline std::string PreviousOutputBase{};
+    static inline const std::string TestRoot = "/tmp/nes-netmorph-sc-conversion-unit-test-" + std::to_string(::getpid());
+
+    std::unique_ptr<BG::NES::Simulator::Simulation>& Sim = Sim_;
+    std::unique_ptr<BG::NES::Simulator::NetmorphParameters>& Params = Params_;
+
+    static void SetUpTestSuite() {
+        PreviousOutputBase = BG::NES::Util::Storage::GetOutputBasePath();
+        BG::NES::Util::Storage::SetOutputBasePath(TestRoot);
+        Logger_ = new BG::Common::Logger::LoggingSystem;
+        Sim_ = std::make_unique<BG::NES::Simulator::Simulation>(Logger_);
+        Sim_->OwnerUsername = "netmorph-sc-conversion-test";
+        Sim_->SimNeuronClass = BG::NES::Simulator::SCNEURONS;
+        std::filesystem::create_directories(TestRoot + "/netmorph");
+        Params_ = std::make_unique<BG::NES::Simulator::NetmorphParameters>();
+        Params_->Sim = Sim_.get();
+        Params_->ModelContent = SmallLIFCModel;
+        Params_->OutputDirectory = TestRoot + "/netmorph/";
+        Params_->BlenderExecPath = "";
+        Params_->Progress_percent = 0;
+        BG::NES::Simulator::ExecuteNetmorphOperation(Logger_, Params_.get());
+    }
+
+    static void TearDownTestSuite() {
+        Params_.reset();
+        Sim_.reset();
+        delete Logger_;
+        Logger_ = nullptr;
+        std::error_code Error;
+        std::filesystem::remove_all(TestRoot, Error);
+        BG::NES::Util::Storage::SetOutputBasePath(PreviousOutputBase);
+    }
+};
+
+TEST_F(NetmorphSCConversionTest, test_ConversionCheckPassesAndSynapseShapesAreShared) {
+    ASSERT_TRUE(Params->Result.Status); // includes the conversion check
+    ASSERT_EQ(Sim->Neurons.size(), 9u);
+    CollectSynapses Synapses;
+    Params->Result.net->synapse_op(Synapses);
+    ASSERT_GT(Sim->Receptors.size(), 0u);
+    std::set<int> Shapes;
+    for (auto& R : Sim->Receptors) Shapes.insert(R->ShapeID);
+    EXPECT_EQ(Shapes.size(), Synapses.Structures.size()); // one box per morphological synapse
+    auto* N = static_cast<BG::NES::Simulator::SCNeuron*>(Sim->Neurons[0].get());
+    EXPECT_NE(N->build_data.Name.find('-'), std::string::npos) << N->build_data.Name;
+    EXPECT_EQ(Sim->NeuronOrigins.size(), 9u);
 }

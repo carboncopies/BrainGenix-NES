@@ -76,6 +76,7 @@ set(MAIN_SOURCES
   ${SRC_DIR}/Core/Simulator/Structs/SC.h
   ${SRC_DIR}/Core/Simulator/Structs/LIFC.cpp
   ${SRC_DIR}/Core/Simulator/Structs/LIFC.h
+  ${SRC_DIR}/Core/Simulator/Structs/ModelFile.h
   ${SRC_DIR}/Core/Simulator/Structs/Staple.cpp
   ${SRC_DIR}/Core/Simulator/Structs/Staple.h
   ${SRC_DIR}/Core/Simulator/Structs/Receptor.cpp
@@ -301,6 +302,7 @@ set(UNITTEST_SOURCES
   
   ${SRC_DIR}/Core/Simulator/Structs/SignalFunctions.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/ModelSave.test.cpp
+  ${SRC_DIR}/Core/Simulator/Structs/ModelFormat.test.cpp
   ${SRC_DIR}/Core/Simulator/LIFCompartmental/LIFCNeuron.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/STDP.test.cpp
   ${SRC_DIR}/Core/Netmorph/NetmorphConversion.test.cpp

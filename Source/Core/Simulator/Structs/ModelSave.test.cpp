@@ -9,7 +9,9 @@
      Date Created: 2026-11-04
 */
 
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,6 +22,7 @@
 
 #include <BG/Common/Logger/Logger.h>
 #include <Simulator/Structs/Simulation.h>
+#include <Simulator/LIFCompartmental/LIFCNeuron.h>
 #include <Simulator/Structs/RecordingElectrode.h>
 #include <Simulator/Structs/CalciumImaging.h>
 #include <Util/StoragePaths.h>
@@ -359,4 +362,168 @@ TEST_F(ModelSaveModesTest, test_ModelSaveLoad_SameSpikesNonGrouped) {
     std::vector<float> After = DriveAndRecord(*Loaded);
     ASSERT_GT(Before.size(), 0u) << "neuron 1 must fire for this test to mean anything";
     EXPECT_EQ(Before, After);
+}
+
+// ---- Saved model format version 1 (Docs/SaveModel.md) ----
+
+namespace {
+
+//! A saved LIFC model file read section by section, as an outside reader
+//! (e.g. the realism tester) would read it.
+struct RawLIFCModelFile {
+    BG::NES::Simulator::ModelFileHeader Header;
+    BG::NES::Simulator::SaverInfo Info;
+    std::vector<BG::NES::Simulator::NeuronInfoRecord> Records;
+    std::vector<int32_t> Parents;
+    std::string Strings;
+    bool ReadToTheEnd = false;
+
+    std::string String(uint32_t Offset, uint32_t Size) const { return Strings.substr(Offset, Size); }
+};
+
+RawLIFCModelFile ReadRawLIFCModelFile(const std::string& Path) {
+    using namespace BG::NES::Simulator;
+    RawLIFCModelFile F;
+    std::ifstream In(Path, std::ios::binary);
+    In.read((char*)&F.Header, sizeof(F.Header));
+    In.seekg(F.Header.HeaderSize);
+    In.read((char*)&F.Info, sizeof(F.Info));
+    const SaverInfo& I = F.Info;
+    In.seekg(I.SGMapSize*sizeof(SaverGeometry) + I.SphereReferencesSize*sizeof(Geometries::SphereBase)
+             + I.CylinderReferencesSize*sizeof(Geometries::CylinderBase) + I.BoxReferencesSize*sizeof(Geometries::BoxBase)
+             + I.BSSCCompartmentsSize*sizeof(Compartments::LIFCBaseData) + I.ReceptorsSize*sizeof(Connections::LIFCReceptorBase)
+             + I.RegionsSize*sizeof(BrainRegions::RegionBase), std::ios::cur);
+    std::vector<uint32_t> NeuronSizes(I.NeuronsSize), CircuitSizes(I.CircuitsSize);
+    In.read((char*)NeuronSizes.data(), sizeof(uint32_t)*NeuronSizes.size());
+    In.read((char*)CircuitSizes.data(), sizeof(uint32_t)*CircuitSizes.size());
+    size_t Skip = 0;
+    for (uint32_t n : NeuronSizes) Skip += n;
+    for (uint32_t n : CircuitSizes) Skip += n;
+    In.seekg(Skip, std::ios::cur);
+    F.Records.resize(I.NeuronsSize);
+    In.read((char*)F.Records.data(), sizeof(NeuronInfoRecord)*F.Records.size());
+    F.Parents.resize(I.BSSCCompartmentsSize);
+    In.read((char*)F.Parents.data(), sizeof(int32_t)*F.Parents.size());
+    uint64_t StringsSize = 0;
+    In.read((char*)&StringsSize, sizeof(StringsSize));
+    F.Strings.resize(StringsSize);
+    In.read(F.Strings.data(), StringsSize);
+    F.ReadToTheEnd = In.good() && (In.peek() == std::ifstream::traits_type::eof());
+    return F;
+}
+
+} // namespace
+
+struct ModelFileTest : ModelSaveTest {
+    //! Three cells; neurons 1 and 2 in region "CA3"; neuron 0 and 1 with a
+    //! Netmorph origin; compartment 1 with parent 0.
+    void BuildSmallModel() {
+        using namespace BG::NES::Simulator;
+        int Comp0 = AddLIFCCell(*testSimulation, 0);
+        int Comp1 = AddLIFCCell(*testSimulation, 1);
+        int Comp2 = AddLIFCCell(*testSimulation, 2);
+        AddLIFCReceptor(*testSimulation, Comp0, Comp1, Connections::AMPA, 2.0f, 0.25f);
+        AddLIFCReceptor(*testSimulation, Comp2, Comp1, Connections::AMPA, 4.0f, 0.7f);
+        BrainRegions::BrainRegion R;
+        R.SetName("CA3");
+        ASSERT_GE(testSimulation->AddRegion(R), 0);
+        testSimulation->NeuralCircuits.at(R.CircuitID)->AddNeuronByID(1);
+        testSimulation->NeuralCircuits.at(R.CircuitID)->AddNeuronByID(2);
+        testSimulation->SetNeuronOrigin(0, {7, "94011110", "pyramidal"});
+        testSimulation->SetNeuronOrigin(1, {8, "94022220", "interneuron"});
+        testSimulation->SetCompartmentParent(Comp1, Comp0);
+    }
+    std::string ModelPath(const std::string& Name) {
+        return testSimulation->ResolvePath("Models/" + Name);
+    }
+    std::unique_ptr<BG::NES::Simulator::Simulation> Load(const std::string& Name) {
+        auto Loaded = std::make_unique<BG::NES::Simulator::Simulation>(&Logger);
+        Loaded->OwnerUsername = testSimulation->OwnerUsername;
+        if (!Loaded->LoadModel(Name)) return nullptr;
+        return Loaded;
+    }
+};
+
+TEST_F(ModelFileTest, test_ModelFile_Version1HeaderAndNeuronRecords) {
+    using namespace BG::NES::Simulator;
+    BuildSmallModel();
+    ASSERT_TRUE(testSimulation->SaveModel("v1"));
+
+    RawLIFCModelFile F = ReadRawLIFCModelFile(ModelPath("v1"));
+    EXPECT_EQ(std::string(F.Header.Magic, 4), "NESM");
+    EXPECT_EQ(F.Header.Version, 1u);
+    EXPECT_EQ(F.Header.HeaderSize, sizeof(ModelFileHeader));
+    EXPECT_EQ(F.Header.SimNeuronClass, int32_t(LIFCNEURONS));
+    EXPECT_EQ(F.Header.Flags & ModelFileFlagGroupedReceptors, ModelFileFlagGroupedReceptors);
+    ASSERT_TRUE(F.ReadToTheEnd);
+    ASSERT_EQ(F.Records.size(), 3u);
+    EXPECT_EQ(F.Records[0].NetmorphIndex, 7);
+    EXPECT_EQ(F.String(F.Records[0].LabelOffset, F.Records[0].LabelSize), "94011110");
+    EXPECT_EQ(F.String(F.Records[1].MorphologicalTypeOffset, F.Records[1].MorphologicalTypeSize), "interneuron");
+    EXPECT_EQ(F.Records[2].NetmorphIndex, -1);
+    EXPECT_EQ(F.Records[2].LabelSize, 0u);
+    EXPECT_EQ(F.Records[0].RegionID, -1);
+    EXPECT_EQ(F.Records[1].RegionID, 0);
+    EXPECT_EQ(F.Records[2].RegionID, 0);
+    ASSERT_EQ(F.Parents.size(), 3u);
+    EXPECT_EQ(F.Parents, (std::vector<int32_t>{-1, 0, -1}));
+
+    auto Loaded = Load("v1");
+    ASSERT_TRUE(Loaded);
+    ASSERT_EQ(Loaded->NeuronOrigins.size(), 3u);
+    EXPECT_EQ(Loaded->NeuronOrigins[1].NetmorphIndex, 8);
+    EXPECT_EQ(Loaded->NeuronOrigins[1].NetmorphLabel, "94022220");
+    EXPECT_EQ(Loaded->NeuronOrigins[0].MorphologicalType, "pyramidal");
+    EXPECT_EQ(Loaded->NeuronOrigins[2].NetmorphIndex, -1);
+    EXPECT_EQ(Loaded->CompartmentParentIDs, (std::vector<int>{-1, 0, -1}));
+    EXPECT_EQ(static_cast<LIFCNeuron*>(Loaded->Neurons.at(1).get())->build_data.Name, "test-lifc-1");
+    EXPECT_EQ(Loaded->LIFCReceptors.size(), 2u);
+}
+
+TEST_F(ModelFileTest, test_ModelFile_NonGroupedReceptorsFlag) {
+    using namespace BG::NES::Simulator;
+    testSimulation->use_abstracted_LIF_receptors = false;
+    BuildSmallModel();
+    ASSERT_TRUE(testSimulation->SaveModel("v1-nongrouped"));
+    RawLIFCModelFile F = ReadRawLIFCModelFile(ModelPath("v1-nongrouped"));
+    EXPECT_EQ(F.Header.Flags & ModelFileFlagGroupedReceptors, 0u);
+}
+
+TEST_F(ModelFileTest, test_ModelFile_Version0StillLoads) {
+    using namespace BG::NES::Simulator;
+    BuildSmallModel();
+    ASSERT_TRUE(testSimulation->SaveModel("v0", 0));
+    std::ifstream In(ModelPath("v0"), std::ios::binary);
+    int32_t Class = -2;
+    In.read((char*)&Class, sizeof(Class));
+    EXPECT_EQ(Class, int32_t(LIFCNEURONS)); // version 0 starts with the neuron class
+
+    auto Loaded = Load("v0");
+    ASSERT_TRUE(Loaded);
+    EXPECT_EQ(Loaded->Neurons.size(), 3u);
+    EXPECT_EQ(Loaded->LIFCReceptors.size(), 2u);
+    EXPECT_EQ(Loaded->Regions.size(), 1u);
+    EXPECT_TRUE(Loaded->NeuronOrigins.empty());
+    EXPECT_TRUE(Loaded->CompartmentParentIDs.empty());
+    EXPECT_NEAR(FindWeight(*Loaded, 2, 1, Connections::AMPA), 0.7f, 1e-6f);
+}
+
+TEST_F(ModelFileTest, test_ModelFile_NewerVersionIsRefused) {
+    BuildSmallModel();
+    ASSERT_TRUE(testSimulation->SaveModel("v99"));
+    {
+        std::fstream F(ModelPath("v99"), std::ios::in | std::ios::out | std::ios::binary);
+        uint32_t Version = 99;
+        F.seekp(offsetof(BG::NES::Simulator::ModelFileHeader, Version));
+        F.write((char*)&Version, sizeof(Version));
+    }
+    EXPECT_FALSE(Load("v99"));
+}
+
+TEST_F(ModelFileTest, test_ModelFile_TruncatedFileIsRefused) {
+    BuildSmallModel();
+    ASSERT_TRUE(testSimulation->SaveModel("truncated"));
+    std::string Path = ModelPath("truncated");
+    std::filesystem::resize_file(Path, std::filesystem::file_size(Path) - 3);
+    EXPECT_FALSE(Load("truncated"));
 }
