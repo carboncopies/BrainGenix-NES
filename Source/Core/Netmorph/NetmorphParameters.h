@@ -33,6 +33,8 @@
 #include <vector>
 #include <atomic>
 #include <string>
+#include <map>
+#include <chrono>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
 #include <vsg/maths/vec3.h>
@@ -72,6 +74,13 @@ struct NetmorphParameters {
     std::string BlenderExecPath; /**The Blender NES chose for this run ("" = none): never the model's own blender_exec_path. */
 
     int Progress_percent; /**Netmorph status percent*/
+
+    // Stored-item metadata (Docs/Metadata.md). Empty MetadataPath: none is
+    // written (e.g. unit tests). Set by Netmorph/StartSimulation.
+    std::string MetadataPath;
+    std::chrono::steady_clock::time_point StartedAt;
+    bool CellTypesFromRegions = false; // fill user.cell_types from region names
+    std::map<std::string, int> RegionNeuronCounts; // filled while building the NES network
 
     Netmorph Result; /**Output provided by netmorph written to this struct*/
 

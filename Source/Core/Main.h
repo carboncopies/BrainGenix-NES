@@ -37,6 +37,7 @@
 #include <Visualizer/VisualizerRPCInterface.h>
 #include <Netmorph/NetmorphRPCInterface.h>
 #include <Management/ManagementRPCInterface.h>
+#include <Management/StorageRPCInterface.h>
 
 #include <VSDA/RenderPool.h>
 #include <Visualizer/VisualizerPool.h>

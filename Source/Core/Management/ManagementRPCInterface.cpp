@@ -1,6 +1,7 @@
 #include <Management/ManagementRPCInterface.h>
 #include <Netmorph/NetmorphRPCInterface.h>
 
+#include <Util/Metadata.h>
 #include <Util/StoragePaths.h>
 #include <Version.h>
 
@@ -38,11 +39,6 @@ constexpr size_t kMaxFilesPerItem = 200000;
 constexpr size_t kMaxFilesPerRequest = 2000000;
 constexpr size_t kMaxItems = 20000;
 constexpr size_t kMaxChildren = 50;
-
-// Folders NES itself creates under each user root. Anything else there (for
-// example backups such as "NeuroglancerDatasets.pre-fix2") is listed as one
-// "Other" item.
-const std::set<std::string> kKnownCategories = {"SavedSimulations", "Models", "NeuroglancerDatasets", "Renders", "Meshes", "NetmorphOutput"};
 
 // Like the storage routes, follow no symlinks: a link could point outside the output root.
 bool IsSymlink(const fs::directory_entry& _Entry) {
@@ -164,7 +160,7 @@ nlohmann::json DescribeItem(const std::string& _Owner, const std::string& _Categ
             if (Children.size() >= kMaxChildren) {
                 break;
             }
-            if (IsSymlink(Child)) {
+            if (IsSymlink(Child) || Util::Metadata::IsMetadataFile(Child.path().filename().string())) {
                 continue;
             }
             Children.push_back(Child.path().filename().string());
@@ -264,50 +260,39 @@ std::string ManagementRPCInterface::ListExperiments(std::string _JSONRequest) {
     size_t Budget = kMaxFilesPerRequest;
     bool Truncated = false;
 
+    // The same walk as Storage/List (metadata files are part of their item).
     std::error_code Error;
-    for (const auto& UserDir : fs::directory_iterator(Base, fs::directory_options::skip_permission_denied, Error)) {
-        std::error_code E;
-        if (IsSymlink(UserDir) || !UserDir.is_directory(E)) {
-            continue;
+    Util::Metadata::ForEachStoredEntry(OwnerFilter, [&](const std::string& _Owner, const std::string& _Category, const fs::directory_entry& _Entry) {
+        Owners.insert(_Owner);
+        if (Experiments.size() >= kMaxItems) {
+            Truncated = true;
+            return false;
         }
-        std::string Owner = UserDir.path().filename().string();
-        if (!OwnerFilter.empty() && Owner != Util::Storage::SanitizeUsername(OwnerFilter)) {
-            continue;
+        nlohmann::json Entry = DescribeItem(_Owner, _Category, _Entry, Budget);
+        if (_Category == "NetmorphOutput" && Netmorph_ != nullptr) {
+            Entry["InProgress"] = Netmorph_->OutputInProgress(_Entry.path().filename().string());
         }
-        Owners.insert(Owner);
-
-        for (const auto& Top : fs::directory_iterator(UserDir.path(), fs::directory_options::skip_permission_denied, E)) {
-            if (Experiments.size() >= kMaxItems) {
-                Truncated = true;
-                break;
-            }
-            std::error_code TE;
-            if (IsSymlink(Top)) {
-                continue;
-            }
-            std::string TopName = Top.path().filename().string();
-            if (Top.is_directory(TE) && kKnownCategories.count(TopName)) {
-                // One entry per saved simulation / model / dataset / render / mesh.
-                for (const auto& Item : fs::directory_iterator(Top.path(), fs::directory_options::skip_permission_denied, TE)) {
-                    if (Experiments.size() >= kMaxItems) {
-                        Truncated = true;
-                        break;
-                    }
-                    if (IsSymlink(Item)) {
-                        continue;
-                    }
-                    nlohmann::json Entry = DescribeItem(Owner, TopName, Item, Budget);
-                    if (TopName == "NetmorphOutput" && Netmorph_ != nullptr) {
-                        Entry["InProgress"] = Netmorph_->OutputInProgress(Item.path().filename().string());
-                    }
-                    Experiments.push_back(Entry);
-                }
-            } else {
-                // Anything else a client wrote directly under the user root.
-                Experiments.push_back(DescribeItem(Owner, "Other", Top, Budget));
-            }
+        // From the item's metadata, so the Manager can group by simulation.
+        Util::Metadata::Kind Kind = Util::Metadata::KindFromFolder(_Category);
+        std::string ID = _Entry.path().filename().string();
+        if (Kind == Util::Metadata::Kind::SavedSimulation && ID.size() > 4 && ID.compare(ID.size() - 4, 4, ".NES") == 0) {
+            ID = ID.substr(0, ID.size() - 4);
         }
-    }
+        nlohmann::json Doc;
+        if (Kind != Util::Metadata::Kind::Unknown && Util::Metadata::ValidID(ID)
+            && Util::Metadata::Read(Util::Metadata::MetadataPath(Kind, _Owner, ID), Doc)) {
+            Entry["HasMetadata"] = true;
+            Entry["DoNotDelete"] = Doc.contains("do_not_delete") && Doc["do_not_delete"].is_object()
+                && Doc["do_not_delete"].value("value", false);
+            if (Doc.contains("links") && Doc["links"].is_object() && Doc["links"].contains("simulation")) {
+                Entry["SimulationUUID"] = Doc["links"]["simulation"];
+            }
+        } else {
+            Entry["HasMetadata"] = false;
+        }
+        Experiments.push_back(Entry);
+        return true;
+    }, Error);
     if (Error) {
         Logger_->Log("Manage/ListExperiments: cannot read output root '" + Base + "': " + Error.message(), 7);
     }

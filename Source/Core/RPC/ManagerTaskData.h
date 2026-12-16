@@ -78,6 +78,7 @@ struct ManagerTaskData {
     Simulator::Simulation* InputSim = nullptr; // optional, quick pointer to Simulation object
     std::map<int, bool> InputFlags; // optional, map of options
     std::string RequestUsername; // optional, API user who made the request (e.g. owner of a loaded Simulation)
+    nlohmann::json InputJSON; // optional, e.g. metadata fields of the request (Docs/Metadata.md)
 
     // Set by AddManagerTask when InputSim is given: keeps InputSim alive until the task ends.
     std::shared_ptr<Simulator::Simulation> InputSimRef;

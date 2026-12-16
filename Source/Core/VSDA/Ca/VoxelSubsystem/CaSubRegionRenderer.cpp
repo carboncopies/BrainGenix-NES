@@ -18,6 +18,7 @@
 
 #include <Simulator/Structs/Simulation.h>
 #include <Util/StoragePaths.h>
+#include <Util/Metadata.h>
 
 
 
@@ -101,7 +102,13 @@ bool CaRenderSubRegion(BG::Common::Logger::LoggingSystem* _Logger, SubRegion* _S
     unsigned int NumSlices = CaData_->Array_.get()->GetZ() / CaData_->Params_.NumVoxelsPerSlice;
     _Logger->Log("Calcium Renderer Will Render '" + std::to_string(NumSlices) + "' Slices", 3);
     for (unsigned int i = 0; i < NumSlices; i++) {
-        std::string FileNamePrefix = "Simulation" + std::to_string(Sim->ID) + "/Calcium/Region" + std::to_string(CaData_->ActiveRegionID_);
+        std::string FileNamePrefix = Sim->UUID + "/Calcium/Region" + std::to_string(CaData_->ActiveRegionID_);
+        if (i == 0) {
+            std::error_code RenderDirError;
+            Util::Storage::CreateDirectories(Sim->OwnerUsername, "Renders/" + Sim->UUID, RenderDirError);
+            Util::Metadata::EnsureFolderItem(Util::Metadata::Kind::Renders, Util::Storage::SanitizeUsername(Sim->OwnerUsername),
+                                             Sim->UUID, Sim->OwnerUsername, Sim->Links());
+        }
 
         unsigned int CurrentSlice = (i + 1) * CaData_->Params_.NumVoxelsPerSlice;
         std::vector<std::string> Files = CaRenderSliceFromArray(_Logger, _SubRegion->MaxImagesX, _SubRegion->MaxImagesY, Sim->CaData_.get(), CaData_->Array_.get(), FileNamePrefix, CurrentSlice, _ImageProcessorPool, XOffset, YOffset, SliceOffset);

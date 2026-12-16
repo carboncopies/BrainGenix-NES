@@ -4,5 +4,6 @@
 
 #pragma once
 
-#define VERSION "${CMAKE_PROJECT_VERSION}"
+#define VERSION "${NES_GIT_DESCRIBE}"
+#define NETMORPH_VERSION "${NETMORPH_GIT_DESCRIBE}"
 #define NES_API_VERSION "1.0.1"

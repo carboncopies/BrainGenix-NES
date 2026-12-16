@@ -104,6 +104,16 @@ public:
     std::string Name; /**Name of the simulation*/
     int ID;           /**ID of the simulation*/
     std::string OwnerUsername = "anonymous"; /**API username that owns this simulation's filesystem outputs*/
+
+    // Links between stored items (Docs/Metadata.md). UUID is the permanent
+    // SimulationUUID (SimulationIDs restart at 0 with every NES restart).
+    // Guarded by MetadataMtx, as the Netmorph thread sets some of them.
+    std::string UUID;
+    std::mutex MetadataMtx;
+    nlohmann::json LoadedFrom;     // {"kind": "SavedSimulation" or "Model", "id": ...}, or null
+    std::string NetmorphOutputID;  // the Netmorph output last grown into this simulation
+    nlohmann::json CellTypes;      // cell_types passed on to models saved from this simulation, or null
+    nlohmann::json Links();       // links section for items this simulation produces
     std::atomic<bool> KeepResident{true}; // Can be used to delete this specific simulation (see DeleteResidentByID)
     std::atomic<bool> Deleting{false};    // Set (under RequestMtx) when deleting this Simulation starts, to refuse new requests on it
 

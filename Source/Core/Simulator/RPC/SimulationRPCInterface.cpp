@@ -5,6 +5,7 @@
 #include <Simulator/Structs/RecordingElectrode.h>
 #include <Simulator/Structs/CalciumImaging.h>
 #include <Util/StoragePaths.h>
+#include <Util/Metadata.h>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
 #include <cpp-base64/base64.h>
@@ -860,14 +861,35 @@ std::string SimulationRPCInterface::SimulationSave(std::string _JSONRequest) {
     //std::cout << "Number of stored requests: " << Handle.Sim()->NumStoredRequests() << "\n\n";
     //std::cout << Handle.Sim()->StoredRequestsToString() << '\n';
 
+    nlohmann::json ClientContext, UserFields;
+    bool Unused = false;
+    std::string MetadataWhy;
+    if (!Util::Metadata::ParseCreateRequest(Handle.ReqJSON(), ClientContext, UserFields, Unused, MetadataWhy, false)) {
+        Logger_->Log("Simulation/Save refused: " + MetadataWhy, 7);
+        nlohmann::json ResponseJSON;
+        ResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusInvalidParametersPassed);
+        ResponseJSON["Error"] = MetadataWhy;
+        return Handle.ResponseAndStoreRequest(ResponseJSON, false);
+    }
+
     std::string SavedSimName = Handle.Sim()->StoredRequestsSave();
     if (SavedSimName.empty()) {
         return Handle.ErrResponse(API::BGStatusCode::BGStatusGeneralFailure);
     }
     Logger_->Log("Saved Simulation with "+std::to_string(Handle.Sim()->NumStoredRequests())+" stored requets to "+SavedSimName, 3);
 
+    std::string Owner = Util::Storage::SanitizeUsername(Handle.Sim()->OwnerUsername);
+    if (!Util::Metadata::WriteFileItem(Util::Metadata::Kind::SavedSimulation, Owner, SavedSimName, Handle.RequestUsername(),
+                                       ClientContext, UserFields, Handle.Sim()->Links())) {
+        Logger_->Log("Simulation/Save: could not write the metadata of " + SavedSimName, 7);
+    }
+
     // Return Saved File Name
-    return Handle.ResponseWithID("SavedSimName", SavedSimName);
+    nlohmann::json ResponseJSON;
+    ResponseJSON["StatusCode"] = int(Handle.GetStatus());
+    ResponseJSON["SavedSimName"] = SavedSimName;
+    ResponseJSON["SimulationUUID"] = Handle.Sim()->UUID;
+    return Handle.ResponseAndStoreRequest(ResponseJSON);
 }
 
 std::string SimulationRPCInterface::SimulationGetSave(std::string _JSONRequest) {
@@ -954,6 +976,13 @@ void SimulationRPCInterface::SimLoadingTask(API::ManagerTaskData& TaskData) {
     }
 
 
+    // Items this simulation makes link to the save it was loaded from
+    // (including the Netmorph output its replayed requests may make).
+    if (!TaskData.InputJSON.is_null()) {
+        std::lock_guard<std::mutex> Lock(Sim->MetadataMtx);
+        Sim->LoadedFrom = TaskData.InputJSON;
+    }
+
     // Get New SimID
     size_t NewSimID = Sim->ID;
     TaskData.ReplaceSimulationID = NewSimID;
@@ -961,6 +990,7 @@ void SimulationRPCInterface::SimLoadingTask(API::ManagerTaskData& TaskData) {
     RPCManager_->NESRequest(TaskData.InputData, NewSimID, Sim->OwnerUsername);
     nlohmann::json Output;
     Output["SimulationID"] = TaskData.ReplaceSimulationID;
+    Output["SimulationUUID"] = Sim->UUID;
     TaskData.Finish(std::move(Output), API::ManagerTaskStatus::Success);
     Logger_->Log("Loading Simulation " + std::to_string(TaskData.ReplaceSimulationID) + " Completed", 2);
 }
@@ -1008,6 +1038,13 @@ std::string SimulationRPCInterface::SimulationLoad(std::string _JSONRequest) {
     }
 
     LoadTaskData->RequestUsername = Handle.RequestUsername();
+    LoadTaskData->InputJSON = {{"kind", "SavedSimulation"}, {"id", SavedSimName}};
+    {
+        std::string SaveOwner = Util::Metadata::FindOwner(Util::Metadata::Kind::SavedSimulation, SavedSimName, Handle.RequestUsername());
+        if (!SaveOwner.empty()) {
+            LoadTaskData->InputJSON["owner"] = SaveOwner;
+        }
+    }
 
     // Add task with fresh task status and get task ID to be returned to requestor
     int TaskID = AddManagerTask(LoadTaskData, SimLoadingTaskThread);
@@ -1032,6 +1069,26 @@ void SimulationRPCInterface::SimulationSaveModelTask(API::ManagerTaskData & Task
     }
 
     Logger_->Log("Saved neuronal circuit model to "+TaskData.InputData, 3);
+
+    {
+        Simulation* Sim = TaskData.InputSim;
+        nlohmann::json User = TaskData.InputJSON.value("Metadata", nlohmann::json::object());
+        {
+            std::lock_guard<std::mutex> Lock(Sim->MetadataMtx);
+            if (!User.contains("cell_types") && !Sim->CellTypes.is_null()) {
+                User["cell_types"] = Sim->CellTypes;
+            }
+        }
+        nlohmann::json Nes;
+        Nes["neuron_class"] = (Sim->SimNeuronClass == LIFCNEURONS) ? "LIFC" : "SC";
+        Nes["model_format"] = ModelFileVersion;
+        std::string Owner = Util::Storage::SanitizeUsername(Sim->OwnerUsername);
+        if (!Util::Metadata::WriteFileItem(Util::Metadata::Kind::Model, Owner, TaskData.InputData, TaskData.RequestUsername,
+                                           TaskData.InputJSON.value("ClientContext", nlohmann::json::object()), User,
+                                           Sim->Links(), Nes)) {
+            Logger_->Log("Simulation/SaveModel: could not write the metadata of model " + TaskData.InputData, 7);
+        }
+    }
 
     TaskData.SetStatus(API::ManagerTaskStatus::Success); // Signal task done
 }
@@ -1063,6 +1120,21 @@ std::string SimulationRPCInterface::SimulationSaveModel(std::string _JSONRequest
     }
     SimulationSaveModelTaskData->InputData = SavedModelName;
     SimulationSaveModelTaskData->InputSim = Handle.Sim();
+    SimulationSaveModelTaskData->RequestUsername = Handle.RequestUsername();
+    {
+        nlohmann::json ClientContext, UserFields;
+        bool Unused = false;
+        std::string MetadataWhy;
+        if (!Util::Metadata::ParseCreateRequest(Handle.ReqJSON(), ClientContext, UserFields, Unused, MetadataWhy, false)) {
+            Logger_->Log("Simulation/SaveModel refused: " + MetadataWhy, 7);
+            nlohmann::json ResponseJSON;
+            ResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusInvalidParametersPassed);
+            ResponseJSON["Error"] = MetadataWhy;
+            return Handle.ResponseAndStoreRequest(ResponseJSON, false);
+        }
+        SimulationSaveModelTaskData->InputJSON["ClientContext"] = ClientContext;
+        SimulationSaveModelTaskData->InputJSON["Metadata"] = UserFields;
+    }
 
     // Add task with fresh task status and get task ID to be returned to requestor
     int TaskID = AddManagerTask(SimulationSaveModelTaskData, SimulationSaveModelTaskThread);
@@ -1089,6 +1161,29 @@ void SimulationRPCInterface::SimulationLoadModelTask(API::ManagerTaskData & Task
     }
 
     Logger_->Log("Loaded neuronal circuit model "+TaskData.InputData, 3);
+
+    {
+        // Later items of this simulation link to the model, and through it to
+        // its Netmorph output; the model's cell types carry over.
+        Simulation* Sim = TaskData.InputSim;
+        std::string ModelOwner = Util::Metadata::FindOwner(Util::Metadata::Kind::Model, TaskData.InputData, Sim->OwnerUsername);
+        nlohmann::json ModelMeta;
+        if (!ModelOwner.empty()) {
+            Util::Metadata::Read(Util::Metadata::MetadataPath(Util::Metadata::Kind::Model, ModelOwner, TaskData.InputData), ModelMeta);
+        }
+        std::lock_guard<std::mutex> Lock(Sim->MetadataMtx);
+        Sim->LoadedFrom = {{"kind", "Model"}, {"id", TaskData.InputData}};
+        if (!ModelOwner.empty()) {
+            Sim->LoadedFrom["owner"] = ModelOwner;
+        }
+        if (ModelMeta.contains("links") && ModelMeta["links"].is_object()
+            && ModelMeta["links"].contains("netmorph_output") && ModelMeta["links"]["netmorph_output"].is_string()) {
+            Sim->NetmorphOutputID = ModelMeta["links"]["netmorph_output"].get<std::string>();
+        }
+        if (ModelMeta.contains("user") && ModelMeta["user"].is_object() && ModelMeta["user"].contains("cell_types")) {
+            Sim->CellTypes = ModelMeta["user"]["cell_types"];
+        }
+    }
 
     TaskData.SetStatus(API::ManagerTaskStatus::Success); // Signal task done
 }

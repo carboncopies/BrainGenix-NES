@@ -29,6 +29,10 @@
 
 // Internal Libraries (BG convention: use <> instead of "")
 #include <Netmorph/NetmorphManagerThread.h>
+#include <Util/Metadata.h>
+
+#include <chrono>
+#include <filesystem>
 #include <Simulator/Geometries/Sphere.h>
 #include <Simulator/Structs/BS.h>
 #include <Simulator/Structs/Neuron.h>
@@ -1037,6 +1041,7 @@ bool BuildFromNetmorphNetwork(NetmorphParameters& _Params) {
     RegionBuild region_build(_Params, neuron_build);
     Net.region_op(region_build);
     region_build.logerrors();
+    _Params.RegionNeuronCounts = neuron_build.neurons_in_region;
 
     if (!CheckConversion<SCNeuron>(_Params, Net, NeuronsBefore, _Params.Sim->BSCompartments.size(), _Params.Sim->Receptors, ReceptorsBefore)) {
         NETMORPH_PARAMS_FAIL("Build NES model based on Netmorph output: the conversion check failed (see the errors above).");
@@ -1096,6 +1101,7 @@ bool BuildLIFCFromNetmorphNetwork(NetmorphParameters& _Params) {
     RegionBuild region_build(_Params, neuron_build);
     Net.region_op(region_build);
     region_build.logerrors();
+    _Params.RegionNeuronCounts = neuron_build.neurons_in_region;
 
     if (!CheckConversion<LIFCNeuron>(_Params, Net, NeuronsBefore, _Params.Sim->LIFCCompartments.size(), _Params.Sim->LIFCReceptors, ReceptorsBefore)) {
         NETMORPH_PARAMS_FAIL("Build NES model based on Netmorph output: the conversion check failed (see the errors above).");
@@ -1117,6 +1123,48 @@ Netmorph NetmorphRun(int* _StatusPercent, const std::string& _Modelfile, Netmorp
   res.embedded_run(_Modelfile, _OverrideOutputDir);
 
   return res;
+}
+
+// Completes the output's metadata (Docs/Metadata.md) once the run has ended.
+void FinishNetmorphMetadata(BG::Common::Logger::LoggingSystem* _Logger, NetmorphParameters& _Params) {
+    double RunTime_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - _Params.StartedAt).count();
+    nlohmann::json CellTypes;
+    if (_Params.CellTypesFromRegions && _Params.Result.Status && !_Params.RegionNeuronCounts.empty()) {
+        CellTypes["by"] = "region";
+        CellTypes["map"] = nlohmann::json::object();
+        for (const auto& Region : _Params.RegionNeuronCounts) {
+            CellTypes["map"][Region.first] = Region.first;
+        }
+    }
+    bool OK = Util::Metadata::Update(_Params.MetadataPath, [&](nlohmann::json& _Doc) {
+        std::filesystem::path Dir(_Params.OutputDirectory);
+        if (Dir.filename().empty()) {
+            Dir = Dir.parent_path(); // trailing separator
+        }
+        std::string ID = Dir.filename().string();
+        Util::Metadata::EnsureSections(_Doc, Util::Metadata::Kind::NetmorphOutput, ID, "");
+        nlohmann::json& Nes = _Doc["nes"];
+        Nes["finished"] = Util::Metadata::NowUTC();
+        Nes["outcome"] = _Params.Result.Status ? "Done" : "Failed";
+        Nes["run_time_s"] = std::round(RunTime_s * 10.0) / 10.0;
+        if (!_Params.RegionNeuronCounts.empty()) {
+            Nes["regions"] = _Params.RegionNeuronCounts;
+        }
+        Util::Metadata::SetFileList(Nes, _Params.OutputDirectory, true);
+        if (!CellTypes.is_null() && !_Doc["user"].contains("cell_types")) {
+            _Doc["user"]["cell_types"] = CellTypes;
+        }
+        return true;
+    });
+    if (!OK) {
+        _Logger->Log("Netmorph run: could not complete " + _Params.MetadataPath, 7);
+    }
+    if (!CellTypes.is_null() && _Params.Sim != nullptr) {
+        std::lock_guard<std::mutex> Lock(_Params.Sim->MetadataMtx);
+        if (_Params.Sim->CellTypes.is_null()) {
+            _Params.Sim->CellTypes = CellTypes;
+        }
+    }
 }
 
 int ExecuteNetmorphOperation(BG::Common::Logger::LoggingSystem* _Logger, NetmorphParameters* _Params) {
@@ -1147,6 +1195,13 @@ int ExecuteNetmorphOperation(BG::Common::Logger::LoggingSystem* _Logger, Netmorp
     } catch (...) {
         _Logger->Log("Netmorph run failed with an unknown exception", 8);
         _Params->Result.Status = false;
+    }
+    if (!_Params->MetadataPath.empty()) {
+        try {
+            FinishNetmorphMetadata(_Logger, *_Params);
+        } catch (const std::exception& e) {
+            _Logger->Log(std::string("Netmorph run: metadata not completed: ") + e.what(), 7);
+        }
     }
     _Params->State = Netmorph_DONE; // Last: status requests read Result once they see DONE.
 

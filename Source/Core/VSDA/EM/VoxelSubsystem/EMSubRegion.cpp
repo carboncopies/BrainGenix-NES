@@ -14,6 +14,7 @@
 
 #include <VSDA/EM/MeshGenerator/MeshingStage.h>
 #include <Util/StoragePaths.h>
+#include <Util/Metadata.h>
 
 
 
@@ -177,7 +178,9 @@ bool EMRenderSubRegion(BG::Common::Logger::LoggingSystem* _Logger, SubRegion* _S
     double XOffset = _SubRegion->RegionOffsetX_um;
     double YOffset = _SubRegion->RegionOffsetY_um;
 
-    std::string FileNamePrefix = "Simulation" + std::to_string(Sim->ID) + "/Region" + std::to_string(VSDAData_->ActiveRegionID_);
+    // Renders/<SimulationUUID>/: SimulationIDs start again at 0 after an NES
+    // restart, so a folder per ID mixed the renders of different simulations.
+    std::string FileNamePrefix = Sim->UUID + "/Region" + std::to_string(VSDAData_->ActiveRegionID_);
     VSDAData_->OutputUsername_ = Sim->OwnerUsername;
     Util::Storage::EnsureUserRoot(VSDAData_->OutputUsername_);
 
@@ -189,6 +192,8 @@ bool EMRenderSubRegion(BG::Common::Logger::LoggingSystem* _Logger, SubRegion* _S
     VSDAData_->NullImagePath_ = NullImagePath;
     std::error_code e;
     VSCreateDirectoryRecursive3(Sim->ResolvePath("Renders/" + FileNamePrefix), e);
+    Util::Metadata::EnsureFolderItem(Util::Metadata::Kind::Renders, Util::Storage::SanitizeUsername(Sim->OwnerUsername),
+                                     Sim->UUID, Sim->OwnerUsername, Sim->Links());
     createCheckerboardWithTextPlaceholder(NullImagePath, VSDAData_->Params_.ImageWidth_px, VSDAData_->Params_.ImageHeight_px);
 
 

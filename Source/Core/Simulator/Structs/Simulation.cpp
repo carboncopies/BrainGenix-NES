@@ -27,13 +27,29 @@
 
 #include <iostream>
 #include <Util/StoragePaths.h>
+#include <uuid.h>
 
 namespace BG {
 namespace NES {
 namespace Simulator {
 
 //! Constructors
-Simulation::Simulation(BG::Common::Logger::LoggingSystem* _Logger) : Logger_(_Logger) {};
+Simulation::Simulation(BG::Common::Logger::LoggingSystem* _Logger) : Logger_(_Logger) {
+    UUID = uuids::to_string(uuids::uuid_system_generator{}());
+};
+
+nlohmann::json Simulation::Links() {
+    std::lock_guard<std::mutex> Lock(MetadataMtx);
+    nlohmann::json L = nlohmann::json::object();
+    L["simulation"] = UUID;
+    if (!NetmorphOutputID.empty()) {
+        L["netmorph_output"] = NetmorphOutputID;
+    }
+    if (!LoadedFrom.is_null()) {
+        L["loaded_from"] = LoadedFrom;
+    }
+    return L;
+}
 
 std::string Simulation::ResolvePath(const std::string& RelativePath) const {
     return Util::Storage::Resolve(OwnerUsername, RelativePath);
