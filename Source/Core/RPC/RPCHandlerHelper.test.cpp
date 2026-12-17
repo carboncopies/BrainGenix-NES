@@ -207,11 +207,25 @@ TEST_F(HandlerDataTest, NamedUserOwnsSimulationAndGetsDirectoryUnderTempRoot) {
     EXPECT_EQ(AliceRoot.rfind(RootPath(), 0), 0u) << "user root must be under the temp output root: " << AliceRoot;
 }
 
-TEST_F(HandlerDataTest, AnonymousRequestKeepsExistingOwner) {
+// Since master e1ecdb031 only the owner (or an admin) may change a Simulation; anyone may read it
+// (routes whose last path component starts with Get or List).
+TEST_F(HandlerDataTest, AnonymousReadKeepsExistingOwner) {
+    AddSim();
+    Registry.read(0)->OwnerUsername = "bob";
+    HandlerData H(json({{"SimulationID", 0}}).dump(), Logger_.get(), "Simulation/GetStatus", &Registry, false, false);
+    ASSERT_FALSE(H.HasError());
+    ASSERT_NE(H.Sim(), nullptr);
+    EXPECT_EQ(H.Sim()->OwnerUsername, "bob");
+}
+
+TEST_F(HandlerDataTest, AnonymousChangeOfAnOwnedSimulationIsRefusedAndKeepsOwner) {
     AddSim();
     Registry.read(0)->OwnerUsername = "bob";
     HandlerData H = Make({{"SimulationID", 0}});
-    EXPECT_EQ(H.Sim()->OwnerUsername, "bob");
+    EXPECT_TRUE(H.HasError());
+    EXPECT_EQ(H.GetStatus(), BGStatusCode::BGStatusUnauthorizedInvalidNoToken);
+    EXPECT_EQ(H.Sim(), nullptr);
+    EXPECT_EQ(Registry.read(0)->OwnerUsername, "bob");
 }
 
 TEST_F(HandlerDataTest, AnonymousRequestFillsEmptyOwner) {

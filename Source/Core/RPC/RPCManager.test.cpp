@@ -63,6 +63,7 @@ BG::Common::Logger::LoggingSystem* SharedLogger() {
 std::unique_ptr<RPCManager> StartManager(BG::NES::Config::Config& Cfg) {
     auto Mgr = std::make_unique<RPCManager>(&Cfg, SharedLogger());
     Mgr->SetupCallback(json({{"CallbackHost", "127.0.0.1"}, {"CallbackPort", Cfg.PortNumber}}).dump());
+    Mgr->Start(); // since master a33e08732 the server only serves after Start() (Main.cpp calls it once routes are registered)
     return Mgr;
 }
 

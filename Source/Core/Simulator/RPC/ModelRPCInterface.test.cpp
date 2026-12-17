@@ -421,6 +421,13 @@ TEST_F(ModelGenericRouteTest, ValidRequestIsJournaledUnderItsRegisteredRouteName
         ASSERT_EQ(Parse(CallRoute(R, With(R.Valid, Sim)))["StatusCode"], 0) << R.Name;
         json Journal = Parse(H().Sim(Sim)->StoredRequestsToNESRequestArray());
         ASSERT_TRUE(Journal.is_array()) << R.Name;
+        // Since master a33e08732 read-only routes (last path component Get... or List...) are not journaled.
+        const std::string& Registered = RouteNames().at(R.Name);
+        std::string LastPart = Registered.substr(Registered.rfind('/') + 1);
+        if (LastPart.rfind("Get", 0) == 0 || LastPart.rfind("List", 0) == 0) {
+            EXPECT_EQ(Journal.size(), Before) << R.Name << " is read-only and must not be journaled";
+            continue;
+        }
         ASSERT_EQ(Journal.size(), Before + 1) << R.Name;
         const json& Last = Journal.back();
         EXPECT_TRUE(Last.contains(RouteNames().at(R.Name))) << R.Name << ": " << Last.dump();
