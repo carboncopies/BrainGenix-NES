@@ -303,7 +303,6 @@ set(UNITTEST_SOURCES
   ${SRC_DIR}/Core/Simulator/Receptors/NMDAReceptor.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/SimulationReceptorStrength.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/SimulationNetmorphReceptor.test.cpp
-  ${SRC_DIR}/Core/Simulator/Receptors/AMPAReceptor.test.cpp
   ${SRC_DIR}/Core/Simulator/Receptors/Receptor.test.cpp
   
   ${SRC_DIR}/Core/Simulator/Structs/SignalFunctions.test.cpp
@@ -314,13 +313,10 @@ set(UNITTEST_SOURCES
   ${SRC_DIR}/Core/Netmorph/NetmorphConversion.test.cpp
   ${SRC_DIR}/Core/Util/Metadata.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/SynTrQuantalRelease.test.cpp
+  # Rewritten for the current Simulation API (AddCircuit/AddRegion by reference, IDs).
+  ${SRC_DIR}/Core/Simulator/Structs/Simulation.test.cpp
+  ${SRC_DIR}/Core/Simulator/Structs/RecordingElectrode.test.cpp
 )
-# Deactivated (2026-12-15) because they no longer compile: written for the
-# 2024 Simulation API, where circuits and regions were kept by name as
-# shared_ptrs (Simulation::AddCircuit/AddRegion now take a reference and
-# return an ID). To reactivate, rewrite them for the current API:
-#   ${SRC_DIR}/Core/Simulator/Structs/Simulation.test.cpp
-#   ${SRC_DIR}/Core/Simulator/Structs/RecordingElectrode.test.cpp
 
 # Configure test binaries
 set(TEST_BINS

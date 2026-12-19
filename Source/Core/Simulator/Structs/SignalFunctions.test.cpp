@@ -50,6 +50,12 @@ TEST_F(SignalFunctionsTest, test_DoubleExponentExpr_default) {
     ASSERT_NEAR(BG::NES::Simulator::SignalFunctions::DoubleExponentExpr(
                     amp, tauRise, tauDecay, tDiff),
                 expected, tol);
+    ASSERT_GT(expected, 0.0f);
+
+    // The kernel is zero at t=0 (rise starts from nothing).
+    ASSERT_NEAR(BG::NES::Simulator::SignalFunctions::DoubleExponentExpr(
+                    amp, tauRise, tauDecay, 0.0),
+                0.0, tol);
 }
 
 TEST_F(SignalFunctionsTest, test_Convolve1D_default) {
