@@ -55,8 +55,11 @@ json BSCompJson(int Shape) {
 }
 json LIFCCompJson(int Shape) {
     return {{"ShapeID", Shape}, {"RestingPotential_mV", -70.0}, {"ResetPotential_mV", -75.0}, {"SpikeThreshold_mV", -50.0},
-            {"MembraneResistance_MOhm", 100.0}, {"MembraneCapacitance_pF", 100.0}, {"AfterHyperpolarizationAmplitude_mV", -5.0}, {"Name", "lifc"}};
+            {"MembraneResistance_MOhm", 100.0}, {"MembraneCapacitance_pF", 100.0}, {"AfterHyperpolarizationAmplitude_mV", -90.0}, {"Name", "lifc"}};
 }
+// LIFCCompJson's membrane values equal LIFCNeuronJson's (Neuron/LIFC/Create compares the compartment's
+// AfterHyperpolarizationAmplitude_mV with the neuron's AfterHyperpolarizationReversalPotential_mV), so a
+// neuron built on these compartments gets no "compartment values differ" Warning.
 json BSNeuronJson(int Soma, int Axon) {
     return {{"SomaID", Soma}, {"AxonID", Axon}, {"MembranePotential_mV", -65.0}, {"RestingPotential_mV", -70.0},
             {"SpikeThreshold_mV", -50.0}, {"DecayTime_ms", 5.0}, {"AfterHyperpolarizationAmplitude_mV", -5.0},
@@ -543,6 +546,19 @@ TEST_F(ModelRouteTest, SCNeuronStoresCompartmentListsAndRequiresASoma) {
     EXPECT_EQ(H().Sim(Sim)->FindNeuronByCompartment(3), N);
 
     EXPECT_EQ(Do(Create, SCNeuronJson({}, {1}, {3}), Sim), json({{"StatusCode", 2}}));
+    EXPECT_EQ(H().Sim(Sim)->Neurons.size(), 1u);
+}
+
+TEST_F(ModelRouteTest, LIFCNeuronOnCompartmentsWithOtherMembraneValuesIsCreatedWithAWarning) {
+    int Sim = SimWith(Kind::None, Prep::Shapes);
+    json Comp = LIFCCompJson(0);
+    Comp["RestingPotential_mV"] = -60.0;
+    ASSERT_EQ(Do(CompFn(Kind::LIFC), Comp, Sim), json({{"StatusCode", 0}, {"CompartmentID", 0}}));
+    json Resp = Do([this](const std::string& R) { return M().LIFCNeuronCreate(R); }, LIFCNeuronJson({0}, {}, {}), Sim);
+    EXPECT_EQ(Resp["StatusCode"], 0);
+    EXPECT_EQ(Resp["NeuronID"], 0);
+    ASSERT_TRUE(Resp.contains("Warning")) << Resp.dump();
+    EXPECT_NE(Resp["Warning"].get<std::string>().find("RestingPotential_mV"), std::string::npos) << Resp.dump();
     EXPECT_EQ(H().Sim(Sim)->Neurons.size(), 1u);
 }
 
@@ -1184,8 +1200,8 @@ TEST_F(ModelRouteKnownBug, RejectedCompartmentDoesNotFixTheNeuronClass) {
     EXPECT_EQ(Do(CompFn(Kind::LIFC), LIFCCompJson(0), Sim), json({{"StatusCode", 0}, {"CompartmentID", 0}}));
 }
 
-// Bug: dev_frame #106
-TEST_F(ModelRouteKnownBug, RejectedReceptorLeavesNoOrphanAndTheNextGetsTheNextId) {
+// Fixed on master by 93fce04a6 (refused receptors are no longer stored); was known_bug dev_frame #106.
+TEST_F(ModelRouteTest, RejectedReceptorLeavesNoOrphanAndTheNextGetsTheNextId) {
     int Sim = SimWith(Kind::BS, Prep::Neurons);
     auto Create = [this](const std::string& R) { return M().ReceptorCreate(R); };
     EXPECT_EQ(Do(Create, ReceptorJson(99, 2), Sim), json({{"StatusCode", 2}}));

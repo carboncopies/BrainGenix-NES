@@ -447,8 +447,8 @@ TEST_F(SimulationBuild, BSReceptorWithUnknownCompartmentReturnsMinusOne) {
     EXPECT_TRUE(static_cast<BallAndStick::BSNeuron*>(Sim->Neurons[1].get())->ReceptorDataVec.empty());
 }
 
-// Bug: dev_frame #106
-TEST_F(SimulationBuildKnownBug, RejectedBSReceptorLeavesNoOrphanBehind) {
+// Fixed on master by 93fce04a6 (refused receptors are no longer stored); was known_bug dev_frame #106.
+TEST_F(SimulationBuild, RejectedBSReceptorLeavesNoOrphanBehind) {
     BuildBSNet(*Sim, 2);
     Connections::Receptor Bad = MakeReceptor(99, SomaComp(1));
     ASSERT_EQ(Sim->AddReceptor(Bad), -1);
@@ -456,8 +456,8 @@ TEST_F(SimulationBuildKnownBug, RejectedBSReceptorLeavesNoOrphanBehind) {
     EXPECT_EQ(Sim->GetNumReceptors(), 0u);
 }
 
-// Bug: dev_frame #106
-TEST_F(SimulationBuildKnownBug, ReceptorIdAfterARejectedBSReceptorIsStillDense) {
+// Fixed on master by 93fce04a6 (refused receptors are no longer stored); was known_bug dev_frame #106.
+TEST_F(SimulationBuild, ReceptorIdAfterARejectedBSReceptorIsStillDense) {
     BuildBSNet(*Sim, 2);
     Connections::Receptor Bad = MakeReceptor(AxonComp(0), 99);
     ASSERT_EQ(Sim->AddReceptor(Bad), -1);
@@ -516,8 +516,8 @@ TEST_F(SimulationBuild, LIFCReceptorWithUnknownCompartmentReturnsMinusOne) {
     EXPECT_TRUE(Sim->LIFCReceptorDataVec.empty());
 }
 
-// Bug: dev_frame #106
-TEST_F(SimulationBuildKnownBug, RejectedLIFCReceptorLeavesNoOrphanBehind) {
+// Fixed on master by 93fce04a6 (refused receptors are no longer stored); was known_bug dev_frame #106.
+TEST_F(SimulationBuild, RejectedLIFCReceptorLeavesNoOrphanBehind) {
     BuildLIFCNet(*Sim, 2);
     ASSERT_EQ(ConnectLIFC(*Sim, 99, 1), -1);
     EXPECT_EQ(Sim->LIFCReceptors.size(), 0u);
