@@ -1117,6 +1117,9 @@ units, typical values and the order in which to build a model are in
     ]
 ```
 
+The client replaces every `URL_BASE_STRING` in the URL with the address of the API
+server, which serves both the Neuroglancer page (`/Neuroglancer/`) and the dataset.
+
 
 
 ### VSDA - GetImage

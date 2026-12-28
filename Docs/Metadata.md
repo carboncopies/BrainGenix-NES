@@ -267,6 +267,12 @@ layer when the dataset was made with one: as its metadata records, or, for
 datasets made before metadata, when its `Segmentation` folder holds segment
 data (NES makes that folder for every dataset).
 
+The URL opens the dataset in the Neuroglancer that the API server itself
+serves, at `URL_BASE_STRING/Neuroglancer/` (needs a BrainGenix-API with that
+page, see its `Docs/Neuroglancer.md`). The client replaces **every**
+`URL_BASE_STRING` in the URL, as PythonClient does. NES versions before this
+gave the address of Google's public copy instead.
+
 ## PythonClient
 
 | Method | Route |
