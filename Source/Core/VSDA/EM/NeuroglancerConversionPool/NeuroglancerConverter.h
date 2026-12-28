@@ -67,8 +67,13 @@ bool ExecuteConversionOperation(BG::Common::Logger::LoggingSystem* _Logger, Simu
 
 /**
  * Generates the url of a dataset.
+ *
+ * The API server serves both the dataset and the Neuroglancer page that shows
+ * it (at /Neuroglancer/, see BrainGenix-API Docs/Neuroglancer.md), so that
+ * browsers let the page load the data. NES doesn't know by which address the
+ * user reaches the API: the client replaces every URL_BASE_STRING.
  */
-std::string GenerateNeuroglancerURL(std::string _DatasetHandle, bool _EnableSegmentation, std::string _NeuroglancerBaseURL = "http://neuroglancer-demo.appspot.com");
+std::string GenerateNeuroglancerURL(std::string _DatasetHandle, bool _EnableSegmentation, std::string _NeuroglancerBaseURL = "URL_BASE_STRING/Neuroglancer");
 
 
 }; // Close Namespace VSDA
