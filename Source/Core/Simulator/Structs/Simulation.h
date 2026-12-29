@@ -252,7 +252,8 @@ public:
     void RegisterNeuronUIDToCompartments(std::vector<int> _GeometryCompartmentIDs, uint64_t _NeuronUID);
 
     bool SaveModel(const std::string& Name);
-    bool LoadModel(const std::string& Name);
+    // Path: the model file, when it is known whose model of this name is meant.
+    bool LoadModel(const std::string& Name, const std::string& Path = "");
     void InspectSavedModel(const std::string& Name, SaveLoadPrior& _SaveLoadPrior) const;
 
     // Resolve a relative output handle under this simulation owner's shared root.

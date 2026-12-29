@@ -256,6 +256,11 @@ std::string StorageRPCInterface::List(std::string _JSONRequest) {
                 Item["TotalBytesIsPartial"] = true;
             }
         }
+        // Single files: the content's checksum, to compare with loaded_from.sha256.
+        if (!IsDir && Nes.contains("files") && Nes["files"].is_array() && Nes["files"].size() == 1
+            && Nes["files"][0].is_object() && Nes["files"][0].contains("sha256")) {
+            Item["SHA256"] = Nes["files"][0]["sha256"];
+        }
         Item["DoNotDelete"] = DoNotDelete;
         Item["Tags"] = Tags;
         Item["Links"] = Links;
@@ -283,7 +288,7 @@ std::string StorageRPCInterface::List(std::string _JSONRequest) {
 
 
 /**
- * Request: {"Kind": ..., "ID": ...}
+ * Request: {"Kind": ..., "ID": ..., "Owner": ""} (Owner optional, see ResolveOwner)
  * Reply:   {"StatusCode": 0, "Owner": ..., "HasMetadata": true, "Metadata": {...}}
  */
 std::string StorageRPCInterface::GetMetadata(std::string _JSONRequest) {
@@ -298,9 +303,9 @@ std::string StorageRPCInterface::GetMetadata(std::string _JSONRequest) {
     if (!Why.empty()) {
         return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
     }
-    std::string Owner = Meta::FindOwner(Kind, ID, Handle.RequestUsername());
+    std::string Owner = Meta::ResolveOwner(Kind, ID, Handle.ReqJSON(), Handle.RequestUsername(), Why);
     if (Owner.empty()) {
-        return Error(Handle, API::BGStatusInvalidParametersPassed, "no stored " + Meta::KindName(Kind) + " '" + ID + "'", Logger_, Route);
+        return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
     }
     nlohmann::json Doc = nlohmann::json::object();
     bool HasMetadata = Meta::Read(Meta::MetadataPath(Kind, Owner, ID), Doc);
@@ -315,7 +320,7 @@ std::string StorageRPCInterface::GetMetadata(std::string _JSONRequest) {
 
 
 /**
- * Request: {"Kind": ..., "ID": ..., "Fields": {...}, "Remove": ["key", ...]}
+ * Request: {"Kind": ..., "ID": ..., "Owner": "", "Fields": {...}, "Remove": ["key", ...]}
  * Reply:   {"StatusCode": 0, "Metadata": {...}}
  */
 std::string StorageRPCInterface::SetMetadata(std::string _JSONRequest) {
@@ -342,9 +347,9 @@ std::string StorageRPCInterface::SetMetadata(std::string _JSONRequest) {
     if (Fields.empty() && Remove.empty()) {
         return Error(Handle, API::BGStatusInvalidParametersPassed, "nothing to change: give Fields or Remove", Logger_, Route);
     }
-    std::string Owner = Meta::FindOwner(Kind, ID, Handle.RequestUsername());
+    std::string Owner = Meta::ResolveOwner(Kind, ID, Handle.ReqJSON(), Handle.RequestUsername(), Why);
     if (Owner.empty()) {
-        return Error(Handle, API::BGStatusInvalidParametersPassed, "no stored " + Meta::KindName(Kind) + " '" + ID + "'", Logger_, Route);
+        return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
     }
     if (!MayChange(Handle, Owner)) {
         return Error(Handle, API::BGStatusUnauthorizedInvalidNoToken,
@@ -398,7 +403,7 @@ std::string StorageRPCInterface::SetMetadata(std::string _JSONRequest) {
 
 
 /**
- * Request: {"Kind": ..., "ID": ..., "Value": true/false, "Reason": ""}
+ * Request: {"Kind": ..., "ID": ..., "Owner": "", "Value": true/false, "Reason": ""}
  * Reply:   {"StatusCode": 0, "Metadata": {...}}
  */
 std::string StorageRPCInterface::SetDoNotDelete(std::string _JSONRequest) {
@@ -428,9 +433,9 @@ std::string StorageRPCInterface::SetDoNotDelete(std::string _JSONRequest) {
         }
         Reason = Request["Reason"].get<std::string>();
     }
-    std::string Owner = Meta::FindOwner(Kind, ID, Handle.RequestUsername());
+    std::string Owner = Meta::ResolveOwner(Kind, ID, Handle.ReqJSON(), Handle.RequestUsername(), Why);
     if (Owner.empty()) {
-        return Error(Handle, API::BGStatusInvalidParametersPassed, "no stored " + Meta::KindName(Kind) + " '" + ID + "'", Logger_, Route);
+        return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
     }
     if (!MayChange(Handle, Owner)) {
         return Error(Handle, API::BGStatusUnauthorizedInvalidNoToken,
@@ -465,7 +470,7 @@ std::string StorageRPCInterface::SetDoNotDelete(std::string _JSONRequest) {
 
 
 /**
- * Request: {"ID": "<dataset UUID>"}
+ * Request: {"ID": "<dataset UUID>", "Owner": ""}
  * Reply:   {"StatusCode": 0, "NeuroglancerURL": "...", "Owner": ..., "Segmentation": true}
  */
 std::string StorageRPCInterface::GetNeuroglancerURL(std::string _JSONRequest) {
@@ -479,9 +484,10 @@ std::string StorageRPCInterface::GetNeuroglancerURL(std::string _JSONRequest) {
         return Error(Handle, API::BGStatusInvalidParametersPassed, "ID (a Neuroglancer dataset ID) is missing or not valid", Logger_, Route);
     }
     std::string ID = Request["ID"].get<std::string>();
-    std::string Owner = Meta::FindOwner(Meta::Kind::NeuroglancerDataset, ID, Handle.RequestUsername());
+    std::string Why;
+    std::string Owner = Meta::ResolveOwner(Meta::Kind::NeuroglancerDataset, ID, Request, Handle.RequestUsername(), Why);
     if (Owner.empty()) {
-        return Error(Handle, API::BGStatusInvalidParametersPassed, "no stored Neuroglancer dataset '" + ID + "'", Logger_, Route);
+        return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
     }
     fs::path Dataset(Meta::ItemPath(Meta::Kind::NeuroglancerDataset, Owner, ID));
     std::error_code E;

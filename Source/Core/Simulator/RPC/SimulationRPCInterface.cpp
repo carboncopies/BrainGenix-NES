@@ -6,10 +6,12 @@
 #include <Simulator/Structs/CalciumImaging.h>
 #include <Util/StoragePaths.h>
 #include <Util/Metadata.h>
+#include <Util/SHA256.h>
 
 // Third-Party Libraries (BG convention: use <> instead of "")
 #include <cpp-base64/base64.h>
 
+#include <filesystem>
 #include <iostream>
 #include <fstream>
 #include <thread>
@@ -28,6 +30,25 @@ namespace BG {
 namespace NES {
 namespace Simulator {
 
+namespace {
+
+// A refused request: the reason goes to the client and the log, and the request
+// is not stored, so a save of the simulation doesn't repeat it.
+std::string Refuse(API::HandlerData& _Handle, BG::Common::Logger::LoggingSystem* _Logger, const std::string& _Route, const std::string& _Why) {
+    _Logger->Log(_Route + " refused: " + _Why, 7);
+    nlohmann::json ResponseJSON;
+    ResponseJSON["StatusCode"] = int(API::BGStatusCode::BGStatusInvalidParametersPassed);
+    ResponseJSON["Error"] = _Why;
+    return _Handle.ResponseAndStoreRequest(ResponseJSON, false);
+}
+
+// A stored item's name, or a request that says whose it is. Anything else is a
+// path within the storage, looked up as before.
+bool NamesItem(const std::string& _Name, const nlohmann::json& _Request) {
+    return Util::Metadata::ValidID(_Name) || (_Request.is_object() && _Request.contains("Owner"));
+}
+
+} // namespace
 
 /**
  * Note: See bottom of file for a template that can be used to create
@@ -1033,9 +1054,16 @@ std::string SimulationRPCInterface::SimulationLoad(std::string _JSONRequest) {
     std::unique_ptr<API::ManagerTaskData> LoadTaskData = std::make_unique<API::ManagerTaskData>(API::SimLoadingTask);
 
     // Check if save file exists and load its request contents into the task data
-    std::string SavedSimPath = Util::Storage::FindExisting("SavedSimulations/" + SavedSimName + ".NES", Handle.RequestUsername());
-    if (SavedSimPath.empty()) {
-        SavedSimPath = Util::Storage::Resolve(Handle.RequestUsername(), "SavedSimulations/" + SavedSimName + ".NES");
+    std::string SaveOwner, SavedSimPath;
+    if (NamesItem(SavedSimName, Handle.ReqJSON())) {
+        std::string Why;
+        SaveOwner = Util::Metadata::ResolveOwner(Util::Metadata::Kind::SavedSimulation, SavedSimName, Handle.ReqJSON(), Handle.RequestUsername(), Why);
+        if (SaveOwner.empty()) {
+            return Refuse(Handle, Logger_, "Simulation/Load", Why);
+        }
+        SavedSimPath = Util::Metadata::ItemPath(Util::Metadata::Kind::SavedSimulation, SaveOwner, SavedSimName);
+    } else { // a path within the storage
+        SavedSimPath = Util::Storage::FindExisting("SavedSimulations/" + SavedSimName + ".NES", Handle.RequestUsername());
     }
     if (!LoadFileIntoString(SavedSimPath, LoadTaskData->InputData)) {
         Logger_->Log("Unable to Read Simulation Save File " + SavedSimName, 8);
@@ -1043,12 +1071,9 @@ std::string SimulationRPCInterface::SimulationLoad(std::string _JSONRequest) {
     }
 
     LoadTaskData->RequestUsername = Handle.RequestUsername();
-    LoadTaskData->InputJSON = {{"kind", "SavedSimulation"}, {"id", SavedSimName}};
-    {
-        std::string SaveOwner = Util::Metadata::FindOwner(Util::Metadata::Kind::SavedSimulation, SavedSimName, Handle.RequestUsername());
-        if (!SaveOwner.empty()) {
-            LoadTaskData->InputJSON["owner"] = SaveOwner;
-        }
+    LoadTaskData->InputJSON = {{"kind", "SavedSimulation"}, {"id", SavedSimName}, {"sha256", Util::SHA256Hex(LoadTaskData->InputData)}};
+    if (!SaveOwner.empty()) {
+        LoadTaskData->InputJSON["owner"] = SaveOwner;
     }
 
     // Add task with fresh task status and get task ID to be returned to requestor
@@ -1058,14 +1083,28 @@ std::string SimulationRPCInterface::SimulationLoad(std::string _JSONRequest) {
         return Handle.ErrResponse(API::BGStatusCode::BGStatusGeneralFailure);
     }
 
-    // Return Result ID
-    return Handle.ResponseWithID("TaskID", TaskID);
+    // Return Result ID, and whose save it is
+    nlohmann::json ResponseJSON;
+    ResponseJSON["StatusCode"] = int(Handle.GetStatus());
+    ResponseJSON["TaskID"] = TaskID;
+    if (!SaveOwner.empty()) {
+        ResponseJSON["Owner"] = SaveOwner;
+    }
+    return Handle.ResponseAndStoreRequest(ResponseJSON);
 }
 
 // The function that handles the request.
 void SimulationRPCInterface::SimulationSaveModelTask(API::ManagerTaskData & TaskData) {
 
     Logger_->Log("Saving Neuronal Circuit Model " + TaskData.InputData, 2);
+
+    // Again here: it may have been marked since the request was accepted.
+    std::string Protected = Util::Metadata::WhyProtected(TaskData.InputSim->ResolvePath("Models/" + TaskData.InputData));
+    if (!Protected.empty()) {
+        Logger_->Log("Simulation/SaveModel refused: model " + Protected, 7);
+        TaskData.SetStatus(API::ManagerTaskStatus::GeneralFailure);
+        return;
+    }
 
     if (!TaskData.InputSim->SaveModel(TaskData.InputData)) {
         Logger_->Log("Failed to save neuronal circuit model as "+TaskData.InputData, 8);
@@ -1123,6 +1162,13 @@ std::string SimulationRPCInterface::SimulationSaveModel(std::string _JSONRequest
     if (!Handle.GetParString("Name", SavedModelName)) {
         return Handle.ErrResponse();
     }
+    {
+        // A model marked do_not_delete keeps its content.
+        std::string Protected = Util::Metadata::WhyProtected(Handle.Sim()->ResolvePath("Models/" + SavedModelName));
+        if (!Protected.empty()) {
+            return Refuse(Handle, Logger_, "Simulation/SaveModel", "model " + Protected);
+        }
+    }
     SimulationSaveModelTaskData->InputData = SavedModelName;
     SimulationSaveModelTaskData->InputSim = Handle.Sim();
     SimulationSaveModelTaskData->RequestUsername = Handle.RequestUsername();
@@ -1159,7 +1205,11 @@ void SimulationRPCInterface::SimulationLoadModelTask(API::ManagerTaskData & Task
     Logger_->Log("Loading Neuronal Circuit Model " + TaskData.InputData, 2);
 
     // *** This may need to be a task with its own thread as well, like simulation load.
-    if (!TaskData.InputSim->LoadModel(TaskData.InputData)) {
+    std::string ModelOwner = TaskData.InputJSON.value("Owner", "");
+    std::string ModelPath = TaskData.InputJSON.value("Path", "");
+    std::error_code TimeError;
+    const auto Written = std::filesystem::last_write_time(ModelPath, TimeError);
+    if (!TaskData.InputSim->LoadModel(TaskData.InputData, ModelPath)) {
         Logger_->Log("Failed to load neuronal circuit model "+TaskData.InputData, 8);
         TaskData.SetStatus(API::ManagerTaskStatus::GeneralFailure);
         return;
@@ -1171,15 +1221,23 @@ void SimulationRPCInterface::SimulationLoadModelTask(API::ManagerTaskData & Task
         // Later items of this simulation link to the model, and through it to
         // its Netmorph output; the model's cell types carry over.
         Simulation* Sim = TaskData.InputSim;
-        std::string ModelOwner = Util::Metadata::FindOwner(Util::Metadata::Kind::Model, TaskData.InputData, Sim->OwnerUsername);
         nlohmann::json ModelMeta;
+        std::string Checksum;
         if (!ModelOwner.empty()) {
             Util::Metadata::Read(Util::Metadata::MetadataPath(Util::Metadata::Kind::Model, ModelOwner, TaskData.InputData), ModelMeta);
+            Checksum = Util::SHA256File(ModelPath);
+            // Saved again while it was being read: which version it was is not certain.
+            if (TimeError || std::filesystem::last_write_time(ModelPath, TimeError) != Written || TimeError) {
+                Checksum.clear();
+            }
         }
         std::lock_guard<std::mutex> Lock(Sim->MetadataMtx);
         Sim->LoadedFrom = {{"kind", "Model"}, {"id", TaskData.InputData}};
         if (!ModelOwner.empty()) {
             Sim->LoadedFrom["owner"] = ModelOwner;
+        }
+        if (!Checksum.empty()) {
+            Sim->LoadedFrom["sha256"] = Checksum; // the version that was loaded, as the model may be saved again
         }
         if (ModelMeta.contains("links") && ModelMeta["links"].is_object()
             && ModelMeta["links"].contains("netmorph_output") && ModelMeta["links"]["netmorph_output"].is_string()) {
@@ -1217,6 +1275,18 @@ std::string SimulationRPCInterface::SimulationLoadModel(std::string _JSONRequest
     if (!Handle.GetParString("Name", SavedModelName)) {
         return Handle.ErrResponse();
     }
+    std::string ModelOwner;
+    if (NamesItem(SavedModelName, Handle.ReqJSON())) {
+        std::string Why;
+        ModelOwner = Util::Metadata::ResolveOwner(Util::Metadata::Kind::Model, SavedModelName, Handle.ReqJSON(), Handle.Sim()->OwnerUsername, Why);
+        if (ModelOwner.empty()) {
+            return Refuse(Handle, Logger_, "Simulation/LoadModel", Why);
+        }
+        SimulationLoadModelTaskData->InputJSON["Owner"] = ModelOwner;
+        SimulationLoadModelTaskData->InputJSON["Path"] = Util::Metadata::ItemPath(Util::Metadata::Kind::Model, ModelOwner, SavedModelName);
+    } else { // a path within the storage: LoadModel looks it up
+        SimulationLoadModelTaskData->InputJSON = nlohmann::json::object();
+    }
     SimulationLoadModelTaskData->InputData = SavedModelName;
     SimulationLoadModelTaskData->InputSim = Handle.Sim();
 
@@ -1228,7 +1298,19 @@ std::string SimulationRPCInterface::SimulationLoadModel(std::string _JSONRequest
     }
 
     // Return Result ID
-    return Handle.ResponseWithID("TaskID", TaskID);
+    if (ModelOwner.empty()) {
+        return Handle.ResponseWithID("TaskID", TaskID);
+    }
+    // Store the request with the owner that was found, so that a save of this
+    // simulation loads the same model again, whoever loads that save.
+    nlohmann::json Stored = Handle.ReqJSON();
+    Stored["Owner"] = ModelOwner;
+    Handle.Sim()->StoreRequestHandled("Simulation/LoadModel", Stored.dump());
+    nlohmann::json ResponseJSON;
+    ResponseJSON["StatusCode"] = int(Handle.GetStatus());
+    ResponseJSON["TaskID"] = TaskID;
+    ResponseJSON["Owner"] = ModelOwner;
+    return Handle.ResponseAndStoreRequest(ResponseJSON, false);
 }
 
 std::string SimulationRPCInterface::SimulationGetGeoCenter(std::string _JSONRequest) {

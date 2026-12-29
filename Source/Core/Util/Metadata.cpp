@@ -50,6 +50,13 @@ bool ItemIsDirectory(Kind _Kind) {
     return _Kind == Kind::NetmorphOutput || _Kind == Kind::Renders || _Kind == Kind::NeuroglancerDataset;
 }
 
+// Whether this user's folder has the item (no symlinks on the way).
+bool Holds(Kind _Kind, const std::string& _User, const std::string& _ID) {
+    fs::path UserDir(Storage::UserRoot(_User));
+    return IsReal(UserDir, true) && IsReal(UserDir / KindFolder(_Kind), true)
+        && IsReal(ItemPath(_Kind, _User, _ID), ItemIsDirectory(_Kind));
+}
+
 } // namespace
 
 
@@ -132,28 +139,88 @@ std::string MetadataPath(Kind _Kind, const std::string& _Owner, const std::strin
     return Item + ".metadata.json";
 }
 
-std::string FindOwner(Kind _Kind, const std::string& _ID, const std::string& _Preferred) {
+std::vector<std::string> Owners(Kind _Kind, const std::string& _ID) {
+    std::vector<std::string> Found;
     if (_Kind == Kind::Unknown || !ValidID(_ID)) {
-        return "";
-    }
-    auto Holds = [&](const std::string& _User) {
-        fs::path UserDir(Storage::UserRoot(_User));
-        return IsReal(UserDir, true) && IsReal(UserDir / KindFolder(_Kind), true)
-            && IsReal(ItemPath(_Kind, _User, _ID), ItemIsDirectory(_Kind));
-    };
-    std::string Preferred = _Preferred.empty() ? "" : Storage::SanitizeUsername(_Preferred);
-    if (!Preferred.empty() && Holds(Preferred)) {
-        return Preferred;
+        return Found;
     }
     std::error_code Error;
     fs::directory_iterator It(Storage::GetOutputBasePath(), Error), End;
     for (; !Error && It != End; It.increment(Error)) {
         std::string User = It->path().filename().string();
-        if (User != Preferred && User == Storage::SanitizeUsername(User) && Holds(User)) {
-            return User;
+        if (User == Storage::SanitizeUsername(User) && Holds(_Kind, User, _ID)) {
+            Found.push_back(User);
         }
     }
+    std::sort(Found.begin(), Found.end());
+    return Found;
+}
+
+std::string ResolveOwner(Kind _Kind, const std::string& _ID, const nlohmann::json& _Request,
+                         const std::string& _Preferred, std::string& _Why) {
+    _Why.clear();
+    const std::string Item = "stored " + KindName(_Kind) + " '" + _ID + "'";
+    if (_Kind == Kind::Unknown || !ValidID(_ID)) {
+        _Why = "no " + Item;
+        return "";
+    }
+    if (_Request.is_object() && _Request.contains("Owner") && !_Request["Owner"].is_null() && _Request["Owner"] != "") {
+        if (!_Request["Owner"].is_string()) {
+            _Why = "Owner must be a user name";
+            return "";
+        }
+        std::string Owner = _Request["Owner"].get<std::string>();
+        if (Owner != Storage::SanitizeUsername(Owner) || !Holds(_Kind, Owner, _ID)) {
+            _Why = "no " + Item + " of owner '" + Owner + "'";
+            return "";
+        }
+        return Owner;
+    }
+    std::string Preferred = _Preferred.empty() ? "" : Storage::SanitizeUsername(_Preferred);
+    if (!Preferred.empty() && Holds(_Kind, Preferred, _ID)) {
+        return Preferred;
+    }
+    std::vector<std::string> Found = Owners(_Kind, _ID);
+    if (Found.size() == 1) {
+        return Found[0];
+    }
+    if (Found.empty()) {
+        _Why = "no " + Item;
+        return "";
+    }
+    std::string Names;
+    for (const std::string& Name : Found) {
+        Names += (Names.empty() ? "" : ", ") + Name;
+    }
+    _Why = "several owners have a " + Item + " (" + Names + "): say whose with Owner";
     return "";
+}
+
+std::string WhyProtected(const std::string& _FilePath) {
+    std::error_code Error;
+    fs::path Path = fs::weakly_canonical(_FilePath, Error);
+    if (Error || !fs::exists(Path, Error)) {
+        return "";
+    }
+    nlohmann::json Doc;
+    if (!Read(Path.string() + ".metadata.json", Doc) || !Doc.contains("do_not_delete") || !Doc["do_not_delete"].is_object()) {
+        return "";
+    }
+    const nlohmann::json& Mark = Doc["do_not_delete"];
+    if (!Mark.contains("value") || Mark["value"] != true) {
+        return "";
+    }
+    auto Text = [&](const char* _Key) {
+        return Mark.contains(_Key) && Mark[_Key].is_string() ? Mark[_Key].get<std::string>() : std::string();
+    };
+    std::string Why = "'" + Path.filename().string() + "' is marked do_not_delete";
+    if (!Text("set_by").empty()) {
+        Why += " by " + Text("set_by");
+    }
+    if (!Text("reason").empty()) {
+        Why += " (" + Text("reason") + ")";
+    }
+    return Why + ", so it can't be replaced: use another name, or clear the mark first";
 }
 
 bool Read(const std::string& _MetadataPath, nlohmann::json& _Out) {

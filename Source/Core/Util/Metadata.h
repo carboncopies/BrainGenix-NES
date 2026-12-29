@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -45,9 +46,20 @@ bool IsMetadataFile(const std::string& _FileName);
 std::string ItemPath(Kind _Kind, const std::string& _Owner, const std::string& _ID);
 std::string MetadataPath(Kind _Kind, const std::string& _Owner, const std::string& _ID);
 
-// The user folder that holds this item, the preferred one first; "" if none.
-// Symlinked folders are never followed.
-std::string FindOwner(Kind _Kind, const std::string& _ID, const std::string& _Preferred = "");
+// The owners (user folders) that hold this item, sorted. Names that users
+// choose (models) can be there for several. Symlinked folders are never followed.
+std::vector<std::string> Owners(Kind _Kind, const std::string& _ID);
+
+// The owner whose item a request means: the one in its optional Owner field;
+// else _Preferred (who asks) if they have the item; else the only owner that
+// has it. "" with the reason in _Why if there is none, or if several others
+// have one: NES doesn't guess whose is meant.
+std::string ResolveOwner(Kind _Kind, const std::string& _ID, const nlohmann::json& _Request,
+                         const std::string& _Preferred, std::string& _Why);
+
+// For a stored file (model, saved simulation): why it may not be replaced,
+// because it is marked do_not_delete; "" if it may. The path may have "..".
+std::string WhyProtected(const std::string& _FilePath);
 
 // "" if missing or not a JSON object.
 bool Read(const std::string& _MetadataPath, nlohmann::json& _Out);

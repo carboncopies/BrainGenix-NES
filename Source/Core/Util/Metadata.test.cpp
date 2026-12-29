@@ -11,6 +11,7 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <vector>
 
 #include <unistd.h>
 
@@ -165,18 +166,18 @@ TEST_F(MetadataTest, test_FileListsSkipMetadataAndChecksum) {
     EXPECT_EQ(Counts["total_bytes"], 8);
 }
 
-TEST_F(MetadataTest, test_FindOwnerPathsAndWalk) {
+TEST_F(MetadataTest, test_OwnersPathsAndWalk) {
     WriteFile(fs::path(TestRoot) / "alice" / "NetmorphOutput" / "out-3" / "x.txt", "x");
     WriteFile(fs::path(TestRoot) / "bob" / "SavedSimulations" / "S1.NES", "[]");
     WriteFile(fs::path(TestRoot) / "bob" / "SavedSimulations" / "S1.NES.metadata.json", "{}");
     WriteFile(fs::path(TestRoot) / "bob" / "Models" / "M1", "model");
     WriteFile(fs::path(TestRoot) / "bob" / "stray.txt", "s");
 
-    EXPECT_EQ(Meta::FindOwner(Meta::Kind::NetmorphOutput, "out-3", "bob"), "alice");
-    EXPECT_EQ(Meta::FindOwner(Meta::Kind::SavedSimulation, "S1"), "bob");
-    EXPECT_EQ(Meta::FindOwner(Meta::Kind::Model, "M1", "bob"), "bob");
-    EXPECT_EQ(Meta::FindOwner(Meta::Kind::Model, "nope"), "");
-    EXPECT_EQ(Meta::FindOwner(Meta::Kind::Model, "../bob/Models/M1"), "");
+    using Names = std::vector<std::string>;
+    EXPECT_EQ(Meta::Owners(Meta::Kind::NetmorphOutput, "out-3"), Names{"alice"});
+    EXPECT_EQ(Meta::Owners(Meta::Kind::SavedSimulation, "S1"), Names{"bob"});
+    EXPECT_EQ(Meta::Owners(Meta::Kind::Model, "nope"), Names{});
+    EXPECT_EQ(Meta::Owners(Meta::Kind::Model, "../bob/Models/M1"), Names{});
     EXPECT_EQ(Meta::MetadataPath(Meta::Kind::SavedSimulation, "bob", "S1"),
               (fs::path(TestRoot) / "bob" / "SavedSimulations" / "S1.NES.metadata.json").string());
     EXPECT_EQ(Meta::MetadataPath(Meta::Kind::Renders, "bob", "u-1"),
@@ -232,6 +233,69 @@ TEST_F(MetadataTest, test_EnsureSectionsMarksOldItemsPartial) {
     EXPECT_TRUE(Doc["changes"].is_array());
     Meta::AppendChange(Doc, "rkoene", "do_not_delete set");
     EXPECT_EQ(Doc["changes"][0]["who"], "rkoene");
+}
+
+TEST_F(MetadataTest, test_ResolveOwner) {
+    for (const char* User : {"dave", "alice", "bob"}) {
+        WriteFile(fs::path(TestRoot) / User / "Models" / "LIFtest", User);
+    }
+    WriteFile(fs::path(TestRoot) / "alice" / "Models" / "Only", "x");
+    fs::create_directories(fs::path(TestRoot) / "eve" / "Models");
+    fs::create_symlink(fs::path(TestRoot) / "alice" / "Models" / "Only", fs::path(TestRoot) / "eve" / "Models" / "Only");
+    const nlohmann::json None = nlohmann::json::object();
+    auto Resolve = [](const std::string& _ID, const nlohmann::json& _Request, const std::string& _Who, std::string& _Why) {
+        return Meta::ResolveOwner(Meta::Kind::Model, _ID, _Request, _Who, _Why);
+    };
+    std::string Why;
+
+    // Without Owner: one's own, else the only one there is.
+    EXPECT_EQ(Resolve("LIFtest", None, "bob", Why), "bob");
+    EXPECT_EQ(Why, "");
+    EXPECT_EQ(Resolve("Only", None, "bob", Why), "alice"); // eve's symlink doesn't count
+    EXPECT_EQ(Resolve("LIFtest", {{"Owner", ""}}, "bob", Why), "bob");
+    EXPECT_EQ(Resolve("LIFtest", {{"Owner", nullptr}}, "bob", Why), "bob");
+
+    // Several others have one: refused, and the answer names them.
+    EXPECT_EQ(Resolve("LIFtest", None, "carol", Why), "");
+    EXPECT_NE(Why.find("alice, bob, dave"), std::string::npos) << Why;
+    EXPECT_EQ(Resolve("LIFtest", None, "", Why), "");
+
+    // With Owner: that one or none, also when one has it oneself.
+    EXPECT_EQ(Resolve("LIFtest", {{"Owner", "dave"}}, "bob", Why), "dave");
+    EXPECT_EQ(Why, "");
+    EXPECT_EQ(Resolve("Only", {{"Owner", "bob"}}, "alice", Why), "");
+    EXPECT_NE(Why.find("of owner 'bob'"), std::string::npos) << Why;
+    EXPECT_EQ(Resolve("Only", {{"Owner", "eve"}}, "alice", Why), "");
+    EXPECT_EQ(Resolve("LIFtest", {{"Owner", "../bob"}}, "alice", Why), "");
+    EXPECT_EQ(Resolve("LIFtest", {{"Owner", 3}}, "alice", Why), "");
+
+    EXPECT_EQ(Resolve("nope", None, "bob", Why), "");
+    EXPECT_NE(Why.find("no stored Model 'nope'"), std::string::npos) << Why;
+    EXPECT_EQ(Resolve("../bob/Models/LIFtest", {{"Owner", "bob"}}, "bob", Why), "");
+}
+
+TEST_F(MetadataTest, test_WhyProtected) {
+    fs::path Model = fs::path(TestRoot) / "bob" / "Models" / "M3";
+    EXPECT_EQ(Meta::WhyProtected(Model.string()), ""); // no such file yet
+    EXPECT_EQ(Meta::WhyProtected(""), "");
+    WriteFile(Model, "model");
+    EXPECT_EQ(Meta::WhyProtected(Model.string()), ""); // no metadata
+    ASSERT_TRUE(Meta::WriteFileItem(Meta::Kind::Model, "bob", "M3", "bob", {}, {}, {}));
+    EXPECT_EQ(Meta::WhyProtected(Model.string()), ""); // not marked
+
+    auto Mark = [&](bool _Value) {
+        return Meta::Update(Meta::MetadataPath(Meta::Kind::Model, "bob", "M3"), [&](nlohmann::json& _Doc) {
+            _Doc["do_not_delete"] = {{"value", _Value}, {"set_by", "bob"}, {"reason", "used in the paper"}};
+            return true;
+        });
+    };
+    ASSERT_TRUE(Mark(true));
+    std::string Why = Meta::WhyProtected(Model.string());
+    EXPECT_NE(Why.find("'M3' is marked do_not_delete by bob (used in the paper)"), std::string::npos) << Why;
+    // Another way to write the same path.
+    EXPECT_EQ(Meta::WhyProtected((fs::path(TestRoot) / "bob" / "Models" / ".." / "Models" / "M3").string()), Why);
+    ASSERT_TRUE(Mark(false));
+    EXPECT_EQ(Meta::WhyProtected(Model.string()), "");
 }
 
 } // namespace
