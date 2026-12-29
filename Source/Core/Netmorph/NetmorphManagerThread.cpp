@@ -80,6 +80,16 @@ public:
     }
 
 /**
+ * @brief Set the end radii of a neurite cylinder from Netmorph's fibre diameters.
+ * Segments without a diameter (no neurite_diameter_model) get a radius of 1 um.
+ */
+static void SetNeuriteRadii(Geometries::Cylinder& S, fibre_segment* fs) {
+    S.End1Radius_um = fs->Diameter() <= 0.0 ? 1.0 : 0.5*fs->Diameter();
+    S.End0Radius_um = S.End1Radius_um;
+    if (fs->Parent() && (fs->Parent()->Diameter() > 0.0)) S.End0Radius_um = 0.5*fs->Parent()->Diameter();
+}
+
+/**
  * @brief Recursively reach from the a root node at the soma down to the growth cones
  * at the ends of terminal segments, while building NES neurite segment components
  * along the branching tree.
@@ -91,8 +101,8 @@ public:
  *    to make do with the single `diameter` parameter of `fibre_segment`
  *    that is optionally calculated using the "neurite_diameter_model"
  *    settings. To make that work, we apply the following protocol:
- *    a) If a segment is a root segment then R0=R1=diameter.
- *    b) Otherwise, R0=parent->diameter, R1=diameter.
+ *    a) If a segment is a root segment then R0=R1=diameter/2.
+ *    b) Otherwise, R0=parent->diameter/2, R1=diameter/2.
  */
 class NeuriteBuild: public fibre_tree_op {
 public:
@@ -117,13 +127,7 @@ public:
 
         // Build neurite cylinder.
         Geometries::Cylinder S;
-        S.End1Radius_um = fs->Diameter() <= 0.0 ? 1.0 : fs->Diameter();
-        if (!fs->Parent()) {
-            S.End0Radius_um = S.End1Radius_um;
-        } else {
-            S.End0Radius_um = fs->Parent()->Diameter();
-            if (S.End0Radius_um <= 0.0) S.End0Radius_um = S.End1Radius_um;
-        }
+        SetNeuriteRadii(S, fs);
         S.End0Pos_um.x = fs->P0.X();
         S.End0Pos_um.y = fs->P0.Y();
         S.End0Pos_um.z = fs->P0.Z();
@@ -181,13 +185,7 @@ public:
 
         // Build neurite cylinder.
         Geometries::Cylinder S;
-        S.End1Radius_um = fs->Diameter() <= 0.0 ? 1.0 : fs->Diameter();
-        if (!fs->Parent()) {
-            S.End0Radius_um = S.End1Radius_um;
-        } else {
-            S.End0Radius_um = fs->Parent()->Diameter();
-            if (S.End0Radius_um <= 0.0) S.End0Radius_um = S.End1Radius_um;
-        }
+        SetNeuriteRadii(S, fs);
         S.End0Pos_um.x = fs->P0.X();
         S.End0Pos_um.y = fs->P0.Y();
         S.End0Pos_um.z = fs->P0.Z();

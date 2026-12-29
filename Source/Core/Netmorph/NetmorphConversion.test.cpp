@@ -13,6 +13,7 @@
     Date Created: 2026-12-15
 */
 
+#include <cmath>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -193,6 +194,24 @@ public:
     void op(synapse* s) override {
         Structures.insert(s->Structure());
         CountByType[s->type_ID()]++;
+    }
+};
+
+//! Compares the cylinder of each neurite segment with Netmorph's diameters.
+template <class CompartmentVec>
+class CheckCylinderRadii: public fibre_tree_op {
+public:
+    BG::NES::Simulator::Simulation& Sim;
+    const CompartmentVec& Compartments;
+    size_t Count = 0, Mismatches = 0, WithoutDiameter = 0;
+    CheckCylinderRadii(BG::NES::Simulator::Simulation& _Sim, const CompartmentVec& _Compartments): Sim(_Sim), Compartments(_Compartments) {}
+    void op(fibre_segment* fs) override {
+        Count++;
+        if (fs->Diameter() <= 0.0) { WithoutDiameter++; return; }
+        auto& C = Sim.Collection.GetCylinder(Compartments.at(fs->cache.i).ShapeID);
+        // End 0 has the parent's diameter; a root segment has its own at both ends.
+        double Diameter0 = fs->Parent() ? fs->Parent()->Diameter() : fs->Diameter();
+        if ((std::abs(2.0*C.End1Radius_um - fs->Diameter()) > 1.0e-4) || (std::abs(2.0*C.End0Radius_um - Diameter0) > 1.0e-4)) Mismatches++;
     }
 };
 
@@ -407,6 +426,15 @@ TEST_F(NetmorphConversionTest, test_CompartmentParentsFollowTheNeuriteTrees) {
     }
 }
 
+TEST_F(NetmorphConversionTest, test_CylinderRadiiAreHalfTheNetmorphDiameters) {
+    ASSERT_TRUE(Params->Result.Status);
+    CheckCylinderRadii Check(*Sim, Sim->LIFCCompartments);
+    Params->Result.net->tree_op(Check);
+    EXPECT_GT(Check.Count, 0u);
+    EXPECT_EQ(Check.WithoutDiameter, 0u);
+    EXPECT_EQ(Check.Mismatches, 0u) << "of " << Check.Count << " segments";
+}
+
 //! The same network, converted to SC neurons.
 struct NetmorphSCConversionTest : testing::Test {
     static inline BG::Common::Logger::LoggingSystem* Logger_ = nullptr;
@@ -458,4 +486,13 @@ TEST_F(NetmorphSCConversionTest, test_ConversionCheckPassesAndSynapseShapesAreSh
     auto* N = static_cast<BG::NES::Simulator::SCNeuron*>(Sim->Neurons[0].get());
     EXPECT_NE(N->build_data.Name.find('-'), std::string::npos) << N->build_data.Name;
     EXPECT_EQ(Sim->NeuronOrigins.size(), 9u);
+}
+
+TEST_F(NetmorphSCConversionTest, test_CylinderRadiiAreHalfTheNetmorphDiameters) {
+    ASSERT_TRUE(Params->Result.Status);
+    CheckCylinderRadii Check(*Sim, Sim->BSCompartments);
+    Params->Result.net->tree_op(Check);
+    EXPECT_GT(Check.Count, 0u);
+    EXPECT_EQ(Check.WithoutDiameter, 0u);
+    EXPECT_EQ(Check.Mismatches, 0u) << "of " << Check.Count << " segments";
 }
