@@ -11,8 +11,17 @@ Saving again under the same name replaces the file, unless the model is marked
 the same name: `LoadModel` takes your own, or the one of the user given as
 `Owner`, and refuses when it can't tell whose is meant. See `Metadata.md`.
 
-This page describes the file byte by byte, so that other programs (for
-example the realism tester's `io_nes.py`) can read it.
+This page describes the file byte by byte, so that other programs can read it.
+Two do, and have to follow a change of the format:
+
+| Reader | File | Repository |
+|---|---|---|
+| Realism tester | `rt/io_nes.py` | BrainEmulationChallenge (`src/components/realism_tester`) |
+| Network viewer | `nes_model.py` | BrainGenix-NetworkViewer |
+
+Both refuse a file with a newer version than they know. After installing an NES
+that changes the format, run `braingenix-viewer-model --check` on the server: it
+lists the stored models that the installed network viewer can't read.
 
 The file is a series of raw dumps of NES's C++ structs, written by
 `Saver::Save()` (SC neurons) and `LIFCSaver::Save()` (LIFC neurons) in
