@@ -89,7 +89,8 @@ An example, for a Netmorph output:
     "cell_types": {"by": "region", "map": {"PN": "PN", "KC": "KC"}}
   },
   "links": {
-    "simulation": "9b1f4c2e-…"
+    "simulation": "9b1f4c2e-…",
+    "simulation_name": "MushroomBody-7"
   },
   "do_not_delete": {"value": true, "set_by": "rkoene", "set": "2026-12-17T11:00:00Z",
                     "reason": "results used in optimization"},
@@ -161,6 +162,12 @@ simulation keeps the map, so a model saved from it gets it too.
 How the items of one simulation belong together. Every simulation gets a
 `SimulationUUID` when it is created or loaded; NES's `SimulationID` numbers
 can't serve, as they start again at 0 after every NES restart.
+
+Beside `simulation`, every kind also has `simulation_name`: the name the script
+gave the simulation (from the NES version after 1.11.0; left out when it has
+none). It is for people to read and need not be unique, so go by `simulation`
+to find what belongs together. A simulation loaded from a save has the name of
+the simulation that was saved.
 
 | Kind | Links |
 | --- | --- |

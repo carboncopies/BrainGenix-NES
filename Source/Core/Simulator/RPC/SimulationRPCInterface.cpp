@@ -972,6 +972,22 @@ std::string SimulationRPCInterface::SimulationGetSave(std::string _JSONRequest) 
     return Handle.StringResponse("SaveData", Base64Data);
 }
 
+/**
+ * The name of the simulation that a save was made from, as the save's metadata
+ * links record it (NES versions after 1.11.0). _LoadedFrom is the load task's
+ * description of the save: {"kind", "id", "owner", "sha256"}.
+ */
+static std::string SavedSimulationName(const nlohmann::json& _LoadedFrom) {
+    nlohmann::json Doc;
+    if (_LoadedFrom.is_object() && _LoadedFrom.contains("owner")
+        && Util::Metadata::Read(Util::Metadata::MetadataPath(Util::Metadata::Kind::SavedSimulation, _LoadedFrom.value("owner", ""), _LoadedFrom.value("id", "")), Doc)
+        && Doc.contains("links") && Doc["links"].is_object()
+        && Doc["links"].contains("simulation_name") && Doc["links"]["simulation_name"].is_string()) {
+        return Doc["links"]["simulation_name"].get<std::string>();
+    }
+    return Simulation::UnnamedLoadedSimulation;
+}
+
 void SimulationRPCInterface::SimLoadingTask(API::ManagerTaskData& TaskData) {
     //std::lock_guard<std::mutex> lock(ManTaskMtx);
 
@@ -981,7 +997,7 @@ void SimulationRPCInterface::SimLoadingTask(API::ManagerTaskData& TaskData) {
     // Build New Simulation Object, fully set up before it is published in Simulations_.
     auto NewSim = std::make_unique<Simulation>(Logger_);
     Simulation* Sim = NewSim.get();
-    Sim->Name = "Loaded Simulation";
+    Sim->Name = SavedSimulationName(TaskData.InputJSON);
     Sim->CurrentTask = SIMULATION_NONE;
     Sim->SetRandomSeed(0);
     // Owned by whoever asked for the load (requests no longer re-assign owners).
