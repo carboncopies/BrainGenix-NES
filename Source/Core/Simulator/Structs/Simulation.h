@@ -102,6 +102,7 @@ public:
     BG::Common::Logger::LoggingSystem* Logger_ = nullptr;
 
     std::string Name; /**Name of the simulation*/
+    static constexpr const char* UnnamedLoadedSimulation = "Loaded Simulation"; /**Name of one loaded from a save that doesn't tell its name; not written in Links()*/
     int ID;           /**ID of the simulation*/
     std::string OwnerUsername = "anonymous"; /**API username that owns this simulation's filesystem outputs*/
 

@@ -42,6 +42,9 @@ nlohmann::json Simulation::Links() {
     std::lock_guard<std::mutex> Lock(MetadataMtx);
     nlohmann::json L = nlohmann::json::object();
     L["simulation"] = UUID;
+    if (!Name.empty() && Name != UnnamedLoadedSimulation) {
+        L["simulation_name"] = Name;
+    }
     if (!NetmorphOutputID.empty()) {
         L["netmorph_output"] = NetmorphOutputID;
     }
