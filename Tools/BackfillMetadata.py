@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""One-time backfill of metadata for items NES stored before it wrote metadata
-(Docs/Metadata.md, section "Existing data").
+"""Backfill of metadata for items that have none: stored before NES wrote metadata,
+or copied into the storage by hand (Docs/Metadata.md, section "Existing data").
 
 For every stored item without a metadata file it writes one with a `nes`
 section (kind, ID, owner, files and sizes from the folder) marked

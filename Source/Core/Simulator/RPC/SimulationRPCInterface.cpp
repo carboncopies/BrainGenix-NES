@@ -974,7 +974,7 @@ std::string SimulationRPCInterface::SimulationGetSave(std::string _JSONRequest) 
 
 /**
  * The name of the simulation that a save was made from, as the save's metadata
- * links record it (NES versions after 1.11.0). _LoadedFrom is the load task's
+ * links record it (from NES 1.12.0). _LoadedFrom is the load task's
  * description of the save: {"kind", "id", "owner", "sha256"}.
  */
 static std::string SavedSimulationName(const nlohmann::json& _LoadedFrom) {
