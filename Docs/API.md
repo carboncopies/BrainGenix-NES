@@ -183,16 +183,19 @@ We use JSON requests, so the route and example requests are listed below:
  - Query: 
 ```json
     [
-        SavedSimName: `str`
+        SavedSimName: `str`,
+        Owner: `str` (optional, NES 1.12.0: whose save; default: your own, else the only one there is)
     ]
 ```
  - Response:
 ```json
     [
         StatusCode: ENUM_STATUS_CODE,
-        TaskID: int
+        TaskID: int,
+        Owner: str     (NES 1.12.0: whose save it is)
     ]
 ```
+`Simulation/LoadModel` takes the same optional `Owner`, and `Simulation/SaveModel` refuses to replace a model marked do-not-delete. These, and the `Storage/…` routes for stored items and their metadata, are described in [Metadata.md](Metadata.md).
 
 
 ### Simulation - Geometry - Sphere - Create

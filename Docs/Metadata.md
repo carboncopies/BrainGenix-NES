@@ -6,6 +6,15 @@ which code and client, how the run ended, what it was made from, and whether
 it must be kept. The file sits next to the data, so an item that is copied or
 moved still describes itself.
 
+NES writes it from version 1.9.0. The `Owner` in requests, `simulation_name`,
+the checksum of a loaded model or save, and the protection of marked models are
+from NES 1.12.0 (with PythonClient 1.6.0).
+
+This document is the reference. To look at metadata, use the BrainGenix-Manager:
+its tree shows what was made from what, and it edits labels and marks. To write
+and use metadata in scripts, see `doc/Working-with-stored-data.md` in
+BrainEmulationChallenge.
+
 Three parties write it, each only what it knows:
 
 | Section | Written by | How |
@@ -59,8 +68,8 @@ An example, for a Netmorph output:
     "finished": "2026-12-17T10:03:40Z",
     "outcome": "Done",
     "run_time_s": 89.2,
-    "nes_version": "1.9.0",
-    "netmorph_version": "v2026.11.0-1-g4797b7b",
+    "nes_version": "1.12.0",
+    "netmorph_version": "v2026.12.0",
     "neuron_class": "LIFC",
     "model_sha256": "5f0c…",
     "random_seed": 1234,
@@ -73,7 +82,7 @@ An example, for a Netmorph output:
     "total_bytes": 85444
   },
   "client": {
-    "client_version": "1.5.0",
+    "client_version": "1.6.0",
     "script": "/home/rkoene/src/BrainEmulationChallenge/src/models/Drosophilla_model/gen_model.py",
     "arguments": ["-Samples", "10"],
     "git_commit": "b68cba8…",
@@ -120,7 +129,11 @@ guessed.
 | `files`, `file_count`, `total_bytes` | NetmorphOutput, SavedSimulation, Model | each file with size and SHA-256 of its content |
 | `file_count`, `total_bytes` | NeuroglancerDataset | counts only: these hold thousands of image chunks (for Renders, `Storage/List` counts the folder when asked) |
 | `partial` | any | `true` when the item existed before NES wrote metadata, and the file was started by a later change |
-| `backfilled` | any | `true` when the one-time backfill tool wrote it |
+| `backfilled` | any | `true` when the backfill tool wrote it (see "Existing data") |
+
+Netmorph outputs that were backfilled have no `regions`. A tool that needs them
+reads the `regions=` line of the output's command file (`*.nibr.clp`), as the
+BrainGenix-Manager does.
 
 Compressed outputs: `compress_netmorph_outputs.sh` (BEC `Tools/`) compresses
 finished Netmorph output files to `<name>.zst` and updates `files`: each
@@ -145,8 +158,9 @@ not data). Agreed keys, which tools rely on:
 | Key | Value | Used by |
 | --- | --- | --- |
 | `batch`, `sample`, `description` | text or number | listings, the BrainGenix-Manager |
-| `tags` | list of text | `Storage/List` filter `Tag` |
-| `cell_types` | `{"by": "region" or "neuron", "map": {name: type}}` | the realism tester, unless `--cell-types` or `--types-from` is given; for a model typed by region it reads each cell's region from the linked Netmorph output |
+| `parameters`, `results` | object | the BrainGenix-Manager's table of a batch: what a sample was made with, and its scores |
+| `tags` | list of text | `Storage/List` filter `Tag`, the BrainGenix-Manager |
+| `cell_types` | `{"by": "region" or "neuron", "map": {name: type}}` | the realism tester, unless `--cell-types` or `--types-from` is given; for a model typed by region it reads each cell's region from the linked Netmorph output. The BrainGenix-Manager uses it to choose the tester's profile |
 
 `cell_types` maps Netmorph region names (`by: region`) or NES neuron names such
 as `KC-12` (`by: neuron`) to the experimenter's cell type. NES checks its shape
@@ -164,8 +178,7 @@ How the items of one simulation belong together. Every simulation gets a
 can't serve, as they start again at 0 after every NES restart.
 
 Beside `simulation`, every kind also has `simulation_name`: the name the script
-gave the simulation (from the NES version after 1.11.0; left out when it has
-none). It is for people to read and need not be unique, so go by `simulation`
+gave the simulation (from NES 1.12.0; left out when it has none). It is for people to read and need not be unique, so go by `simulation`
 to find what belongs together. A simulation loaded from a save has the name of
 the simulation that was saved.
 
@@ -179,11 +192,13 @@ the simulation that was saved.
 
 `loaded_from` is `{"kind": "SavedSimulation" or "Model", "id": …, "owner": …,
 "sha256": …}`. `owner` is whose save or model it was, as several users can have
-a model of the same name. `sha256` (from the NES version after 1.11.0) is the
+a model of the same name. `sha256` (from NES 1.12.0) is the
 checksum of the file that was loaded. A model can be saved again under the same
 name, so compare it with the model's current `files[0].sha256`: when they
 differ, the item was made from an earlier version of that model. Both are left
-out when not certain. A simulation loaded from a save gets a new SimulationUUID with the save as its
+out when not certain.
+
+A simulation loaded from a save gets a new SimulationUUID with the save as its
 parent, so save, load, change, save stays traceable. Loading a save replays its
 requests, so a save that came from Netmorph runs Netmorph again and makes a new
 Netmorph output, linked to the save it replays.
@@ -195,8 +210,8 @@ data. For clean-up tools the mark is a promise that they keep: they skip marked 
 and report them as kept. Deleting a marked item means clearing the mark first,
 which `changes` records.
 
-A marked model also keeps its content: `Simulation/SaveModel` refuses to save
-over it. Use another name, or clear the mark first. A model without the mark
+A marked model also keeps its content (from NES 1.12.0): `Simulation/SaveModel`
+refuses to save over it. Use another name, or clear the mark first. A model without the mark
 is replaced without a question, so the usual way is to save over a model while
 developing it, and to mark it once it is worth keeping. Saved simulations have
 the time in their name and are never saved over.
@@ -224,8 +239,7 @@ Every change through the API appends `{"who", "when", "what"}`.
 IDs of Netmorph outputs, renders and datasets are unique, but users choose the
 names of models, so several owners can have a model of the same name. The
 storage routes that take an `ID`, and `Simulation/Load` and
-`Simulation/LoadModel`, accept an optional `Owner` (from the NES version after
-1.11.0):
+`Simulation/LoadModel`, accept an optional `Owner` (from NES 1.12.0):
 
 - With `Owner`: that user's item, or an error if they have none.
 - Without it: the requester's own item (for `Simulation/LoadModel`, that of the
@@ -279,8 +293,8 @@ new simulation's `SimulationUUID`. A malformed `ClientContext`, `Metadata` or
 why, before anything is created.
 
 A save or model saved again under the same name keeps its `do_not_delete`,
-its `changes` and the `user` fields set after it was made; the rest describes
-the new file. A model marked `do_not_delete` can't be saved again
+its `changes` and its `user` fields, with new values for those given again; the
+rest describes the new file. A model marked `do_not_delete` can't be saved again
 (`StatusCode` 2 with an `Error`), so this concerns a cleared mark.
 
 Loading a save replays the requests that built the simulation, including
@@ -293,7 +307,7 @@ save still loads.
 
 | Route | Request | Reply | Who may |
 | --- | --- | --- | --- |
-| `Storage/List` | `Kind` (or `""` for all), optional `Owner`, `DoNotDelete` (true/false), `Tag`, `Simulation` (a SimulationUUID) | `Items`: each with `Kind`, `ID`, `Owner`, `HasMetadata`, `Created`, `Modified` (Unix seconds: when the content last changed, from `nes.finished` or `nes.last_modified` when known, else the file or folder time), `Outcome`, `TotalBytes`, `DoNotDelete`, `Tags`, `Links`, `SHA256` (saves and models, when known), and `Batch`, `Sample`, `Description` when set; `InProgress` for Netmorph outputs; `Truncated` (more than 20,000 items) | anyone |
+| `Storage/List` | `Kind` (or `""` for all), optional `Owner`, `DoNotDelete` (true/false), `Tag`, `Simulation` (a SimulationUUID) | `Items`: each with `Kind`, `ID`, `Owner`, `HasMetadata`, `Created`, `Modified` (Unix seconds: when the content last changed, from `nes.finished` or `nes.last_modified` when known, else the file or folder time), `Outcome`, `TotalBytes`, `DoNotDelete`, `Tags`, `Links`, `SHA256` (saves and models, when known; from NES 1.12.0), and `Batch`, `Sample`, `Description` when set; `InProgress` for Netmorph outputs; `Truncated` (more than 20,000 items) | anyone |
 | `Storage/GetMetadata` | `Kind`, `ID`, optional `Owner` | `Metadata` (the whole file; `{}` if none), `HasMetadata`, `Owner` | anyone |
 | `Storage/SetMetadata` | `Kind`, `ID`, `Fields` (object), optional `Owner`, `Remove` (list of keys) | `Metadata` after the change | owner or admin |
 | `Storage/SetDoNotDelete` | `Kind`, `ID`, `Value` (true/false), optional `Owner`, `Reason` | `Metadata` after the change | owner or admin |
@@ -305,8 +319,8 @@ written. Changing an item made before NES 1.9.0, which has no metadata yet,
 starts its file with a `nes` section marked `partial`.
 
 `Storage/List` with `Simulation` returns everything one simulation produced;
-with each item's `Links` the BrainGenix-Manager can show a tree of what was
-made from what. `Manage/ListExperiments` also gives `DoNotDelete` and
+with each item's `Links` the BrainGenix-Manager shows a tree of what was made
+from what. `Manage/ListExperiments` also gives `DoNotDelete` and
 `SimulationUUID` for each entry that has metadata.
 
 `Storage/GetNeuroglancerURL` works for any stored dataset of any owner,
@@ -318,8 +332,8 @@ data (NES makes that folder for every dataset).
 The URL opens the dataset in the Neuroglancer that the API server itself
 serves, at `URL_BASE_STRING/Neuroglancer/` (needs a BrainGenix-API with that
 page, see its `Docs/Neuroglancer.md`). The client replaces **every**
-`URL_BASE_STRING` in the URL, as PythonClient does. NES versions before this
-gave the address of Google's public copy instead.
+`URL_BASE_STRING` in the URL, as PythonClient does. NES before 1.10.0 gave the
+address of Google's public copy instead.
 
 ## PythonClient
 
@@ -333,7 +347,7 @@ gave the address of Google's public copy instead.
 | `Netmorph_ListOutputs(owner="")` | `Netmorph/ListOutputs`, now for any user |
 | `Sim.ModelLoad(name, owner="")` | `Simulation/LoadModel` |
 
-The `owner` arguments need PythonClient after 1.5.2.
+The `owner` arguments need PythonClient 1.6.0.
 
 PythonClient sends `ClientContext` by itself (set
 `BRAINGENIX_NO_CLIENT_CONTEXT=1` to send none). Values of arguments that look
@@ -352,8 +366,8 @@ has every route it knows.
 
 ## Existing data
 
-`Tools/BackfillMetadata.py` writes metadata once for items made before NES
-1.9.0. It leaves every item that already has a metadata file alone, so it can
+`Tools/BackfillMetadata.py` writes metadata for items that have none: those made
+before NES 1.9.0, and items copied into the storage by hand. It leaves every item that already has a metadata file alone, so it can
 be run again. Without `--write` it only reports what it would do.
 
 - Every item gets a `nes` section from what is on disk: kind, ID, owner,
@@ -375,9 +389,10 @@ be run again. Without `--write` it only reports what it would do.
   still be writing them. Run it after NES 1.9.0 is in place, while no batch
   runs.
 
-The run planned for the shared NES storage marks the 700 mushroom-body outputs
-(`ExpsDB_nm2026.11.0`) and the 700 Phase 0 autoassociative outputs
-(`ExpsDB_phase0_nm2026.11.0`) with the reason "results used in optimization":
+The shared NES storage was backfilled on December 16, 2026. That run marked the
+700 mushroom-body outputs (`ExpsDB_nm2026.11.0`) and the 700 Phase 0
+autoassociative outputs (`ExpsDB_phase0_nm2026.11.0`) with the reason "results
+used in optimization":
 
 ```
 Tools/BackfillMetadata.py \
@@ -387,3 +402,15 @@ Tools/BackfillMetadata.py \
   --mark ExpsDB_nm2026.11.0 --mark ExpsDB_phase0_nm2026.11.0 \
   --reason "results used in optimization"        # then again with --write
 ```
+
+After copying models or other items into the storage by hand, run it again
+without options, look at what it would do, and then add `--write`:
+
+```
+Tools/BackfillMetadata.py            # reports only
+Tools/BackfillMetadata.py --write
+```
+
+It can't know what a copied item was made from. If its `.metadata.json` (or the
+folder with its `metadata.json`) is copied along, nothing is lost and there is
+nothing to backfill.
