@@ -1124,9 +1124,9 @@ bool Simulation::SaveModel(const std::string& Name, uint32_t FormatVersion) {
  * Load neuronal circuit specifications from file, replacing any
  * previous specifications in this simulation object.
  */
-bool Simulation::LoadModel(const std::string& Name) {
+bool Simulation::LoadModel(const std::string& Name, const std::string& Path) {
     SaveLoadPrior _SaveLoadPrior;
-    std::string ModelPath = Util::Storage::FindExisting(std::string("Models/") + Name, OwnerUsername);
+    std::string ModelPath = Path.empty() ? Util::Storage::FindExisting(std::string("Models/") + Name, OwnerUsername) : Path;
     if (ModelPath.empty()) {
         ModelPath = ResolvePath(std::string("Models/") + Name);
     }

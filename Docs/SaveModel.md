@@ -6,6 +6,11 @@ receptors, regions and circuits, with all their functional parameters.
 `Simulation/LoadModel` (`Sim.ModelLoad(Name)`) reads it into a new simulation.
 The file is `Models/<Name>` in the owner's NES storage folder.
 
+Saving again under the same name replaces the file, unless the model is marked
+`do_not_delete`: then the save is refused. Several owners can have a model of
+the same name: `LoadModel` takes your own, or the one of the user given as
+`Owner`, and refuses when it can't tell whose is meant. See `Metadata.md`.
+
 This page describes the file byte by byte, so that other programs (for
 example the realism tester's `io_nes.py`) can read it.
 

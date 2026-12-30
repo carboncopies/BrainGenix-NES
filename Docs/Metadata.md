@@ -170,8 +170,13 @@ can't serve, as they start again at 0 after every NES restart.
 | Renders | `simulation`; `netmorph_output` |
 | NeuroglancerDataset | `simulation`; `netmorph_output`; `renders` (the render folder ID) and `region` |
 
-`loaded_from` is `{"kind": "SavedSimulation" or "Model", "id": …}`. A
-simulation loaded from a save gets a new SimulationUUID with the save as its
+`loaded_from` is `{"kind": "SavedSimulation" or "Model", "id": …, "owner": …,
+"sha256": …}`. `owner` is whose save or model it was, as several users can have
+a model of the same name. `sha256` (from the NES version after 1.11.0) is the
+checksum of the file that was loaded. A model can be saved again under the same
+name, so compare it with the model's current `files[0].sha256`: when they
+differ, the item was made from an earlier version of that model. Both are left
+out when not certain. A simulation loaded from a save gets a new SimulationUUID with the save as its
 parent, so save, load, change, save stays traceable. Loading a save replays its
 requests, so a save that came from Netmorph runs Netmorph again and makes a new
 Netmorph output, linked to the save it replays.
@@ -179,9 +184,15 @@ Netmorph output, linked to the save it replays.
 ### `do_not_delete`
 
 `{"value": true or false, "set_by", "set", "reason"}`. NES never deletes stored
-data. The mark is a promise that clean-up tools keep: they skip marked items
+data. For clean-up tools the mark is a promise that they keep: they skip marked items
 and report them as kept. Deleting a marked item means clearing the mark first,
 which `changes` records.
+
+A marked model also keeps its content: `Simulation/SaveModel` refuses to save
+over it. Use another name, or clear the mark first. A model without the mark
+is replaced without a question, so the usual way is to save over a model while
+developing it, and to mark it once it is worth keeping. Saved simulations have
+the time in their name and are never saved over.
 
 A clean-up tool finds the mark without NES: `metadata.json` in an item's
 folder, or `<file>.metadata.json` beside a save or model, with
@@ -200,6 +211,33 @@ Every change through the API appends `{"who", "when", "what"}`.
 - Only the item's owner or an admin may change `user` or `do_not_delete`. An
   owner may clear a mark an admin set on their data.
 - Nobody changes `nes`, `client` or `links` through the API.
+
+## Whose item: `Owner`
+
+IDs of Netmorph outputs, renders and datasets are unique, but users choose the
+names of models, so several owners can have a model of the same name. The
+storage routes that take an `ID`, and `Simulation/Load` and
+`Simulation/LoadModel`, accept an optional `Owner` (from the NES version after
+1.11.0):
+
+- With `Owner`: that user's item, or an error if they have none.
+- Without it: the requester's own item (for `Simulation/LoadModel`, that of the
+  simulation's owner); else the only one there is.
+- Without it, when the requester has none and several others do: an error that
+  names the owners. NES doesn't choose one.
+
+Earlier NES versions ignore `Owner` and take the first one they find. The
+replies of `Storage/GetMetadata`, `Storage/GetNeuroglancerURL`,
+`Simulation/Load` and `Simulation/LoadModel` give the `Owner` that was used.
+PythonClient checks it first when an owner is given, so it refuses rather than
+use someone else's item on an earlier NES.
+
+A simulation that loaded a model remembers whose it was, and a save of that
+simulation loads the same owner's model again, whoever loads the save. It loads
+that model as it is then: saving a model again changes what such saves give.
+
+`Simulation/SaveModel` takes no `Owner`: it always saves in the folder of the
+simulation's owner.
 
 ## Routes
 
@@ -235,24 +273,27 @@ why, before anything is created.
 
 A save or model saved again under the same name keeps its `do_not_delete`,
 its `changes` and the `user` fields set after it was made; the rest describes
-the new file.
+the new file. A model marked `do_not_delete` can't be saved again
+(`StatusCode` 2 with an `Error`), so this concerns a cleared mark.
 
 Loading a save replays the requests that built the simulation, including
 `Netmorph/StartSimulation`, `Simulation/Save` and `Simulation/SaveModel`. Those
-replays write metadata as usual, with `links.loaded_from` naming the save.
+replays write metadata as usual, with `links.loaded_from` naming the save. A
+replayed `Simulation/SaveModel` leaves a marked model as it is; the rest of the
+save still loads.
 
 ### Storage routes
 
 | Route | Request | Reply | Who may |
 | --- | --- | --- | --- |
-| `Storage/List` | `Kind` (or `""` for all), optional `Owner`, `DoNotDelete` (true/false), `Tag`, `Simulation` (a SimulationUUID) | `Items`: each with `Kind`, `ID`, `Owner`, `HasMetadata`, `Created`, `Modified` (Unix seconds: when the content last changed, from `nes.finished` or `nes.last_modified` when known, else the file or folder time), `Outcome`, `TotalBytes`, `DoNotDelete`, `Tags`, `Links`, and `Batch`, `Sample`, `Description` when set; `InProgress` for Netmorph outputs; `Truncated` (more than 20,000 items) | anyone |
-| `Storage/GetMetadata` | `Kind`, `ID` | `Metadata` (the whole file; `{}` if none), `HasMetadata`, `Owner` | anyone |
-| `Storage/SetMetadata` | `Kind`, `ID`, `Fields` (object), optional `Remove` (list of keys) | `Metadata` after the change | owner or admin |
-| `Storage/SetDoNotDelete` | `Kind`, `ID`, `Value` (true/false), optional `Reason` | `Metadata` after the change | owner or admin |
-| `Storage/GetNeuroglancerURL` | `ID` (dataset UUID) | `NeuroglancerURL`, with `URL_BASE_STRING` for the client to replace, as `VSDA/EM/GetNeuroglancerDatasetURL` gives it; `Segmentation`; `Owner` | anyone |
+| `Storage/List` | `Kind` (or `""` for all), optional `Owner`, `DoNotDelete` (true/false), `Tag`, `Simulation` (a SimulationUUID) | `Items`: each with `Kind`, `ID`, `Owner`, `HasMetadata`, `Created`, `Modified` (Unix seconds: when the content last changed, from `nes.finished` or `nes.last_modified` when known, else the file or folder time), `Outcome`, `TotalBytes`, `DoNotDelete`, `Tags`, `Links`, `SHA256` (saves and models, when known), and `Batch`, `Sample`, `Description` when set; `InProgress` for Netmorph outputs; `Truncated` (more than 20,000 items) | anyone |
+| `Storage/GetMetadata` | `Kind`, `ID`, optional `Owner` | `Metadata` (the whole file; `{}` if none), `HasMetadata`, `Owner` | anyone |
+| `Storage/SetMetadata` | `Kind`, `ID`, `Fields` (object), optional `Owner`, `Remove` (list of keys) | `Metadata` after the change | owner or admin |
+| `Storage/SetDoNotDelete` | `Kind`, `ID`, `Value` (true/false), optional `Owner`, `Reason` | `Metadata` after the change | owner or admin |
+| `Storage/GetNeuroglancerURL` | `ID` (dataset UUID), optional `Owner` | `NeuroglancerURL`, with `URL_BASE_STRING` for the client to replace, as `VSDA/EM/GetNeuroglancerDatasetURL` gives it; `Segmentation`; `Owner` | anyone |
 
 Errors: `StatusCode` 2 with an `Error` text for a bad request or an unknown
-item, 4 when the user may not change the item, 1 when the file could not be
+or ambiguous item, 4 when the user may not change the item, 1 when the file could not be
 written. Changing an item made before NES 1.9.0, which has no metadata yet,
 starts its file with a `nes` section marked `partial`.
 
@@ -278,11 +319,14 @@ gave the address of Google's public copy instead.
 | Method | Route |
 | --- | --- |
 | `Storage_List(kind="", owner="", do_not_delete=None, tag="", simulation="")` | `Storage/List` |
-| `Storage_GetMetadata(kind, id)` | `Storage/GetMetadata` |
-| `Storage_SetMetadata(kind, id, remove=[], **fields)` | `Storage/SetMetadata` |
-| `Storage_SetDoNotDelete(kind, id, value=True, reason="")` | `Storage/SetDoNotDelete` |
-| `Storage_GetNeuroglancerURL(id, url_base=None)` | `Storage/GetNeuroglancerURL` |
+| `Storage_GetMetadata(kind, id, owner="")` | `Storage/GetMetadata` |
+| `Storage_SetMetadata(kind, id, remove=[], **fields)` (`item_owner=` for the owner) | `Storage/SetMetadata` |
+| `Storage_SetDoNotDelete(kind, id, value=True, reason="", owner="")` | `Storage/SetDoNotDelete` |
+| `Storage_GetNeuroglancerURL(id, url_base=None, owner="")` | `Storage/GetNeuroglancerURL` |
 | `Netmorph_ListOutputs(owner="")` | `Netmorph/ListOutputs`, now for any user |
+| `Sim.ModelLoad(name, owner="")` | `Simulation/LoadModel` |
+
+The `owner` arguments need PythonClient after 1.5.2.
 
 PythonClient sends `ClientContext` by itself (set
 `BRAINGENIX_NO_CLIENT_CONTEXT=1` to send none). Values of arguments that look
