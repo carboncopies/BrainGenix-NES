@@ -7,8 +7,9 @@
                  sizes and field offsets are the file format (Docs/SaveModel.md,
                  x86-64). This test fails when a change to a struct would
                  silently change the format: then raise ModelFileVersion,
-                 update Docs/SaveModel.md and readers such as the realism
-                 tester's io_nes.py, and update the numbers here.
+                 update Docs/SaveModel.md and the numbers here, and update
+                 the readers that it lists: the realism tester's io_nes.py
+                 and BrainGenix-NetworkViewer's nes_model.py.
     Date Created: 2026-12-16
 */
 
