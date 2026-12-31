@@ -356,7 +356,7 @@ TEST_F(NetmorphConversionTest, test_ReceptorsConnectAxonToDendriteAndShareSynaps
 
 TEST_F(NetmorphConversionTest, test_OnsetDelayFollowsTheAxon) {
     ASSERT_TRUE(Params->Result.Status);
-    ExpectedOnsetDelays Expected(*(Params->Result.net), {{"PyrIn", {0.37, 0.6}}, {"PyrMid", {0.37, 0.6}}, {"Int", {1.45, 0.6}}});
+    ExpectedOnsetDelays Expected(*(Params->Result.net), {{"PyrIn", {0.37, 0.6}}, {"PyrMid", {0.37, 0.6}}, {"Int", {0.6, 0.2}}});
     Params->Result.net->synapse_op(Expected);
     ASSERT_GT(Expected.Delay_ms.size(), 0u);
     ASSERT_EQ(Expected.Delay_ms.size(), Sim->LIFCReceptors.size());
@@ -400,7 +400,7 @@ TEST_F(NetmorphConversionTest, test_OnsetDelaySettingsByTypeAndRegion) {
     GrowWith(Logger, TestRoot, "conduction_velocity.pyramidal=0.25;\nconduction_velocity.PyrMid=0.5;\nsynaptic_delay.Int=0.0;\n"
                                "synaptic_delay.pyramidal=1.0;\nconduction_velocity.interneuron=0;\nconduction_velocity.NoSuchRegion=3;\n",
         [](BG::NES::Simulator::Simulation& S, network& Net) {
-            ExpectedOnsetDelays Expected(Net, {{"PyrIn", {0.25, 1.0}}, {"PyrMid", {0.5, 1.0}}, {"Int", {1.45, 0.0}}});
+            ExpectedOnsetDelays Expected(Net, {{"PyrIn", {0.25, 1.0}}, {"PyrMid", {0.5, 1.0}}, {"Int", {0.6, 0.0}}});
             Net.synapse_op(Expected);
             ASSERT_EQ(Expected.Delay_ms.size(), S.LIFCReceptors.size());
             for (size_t i = 0; i < Expected.Delay_ms.size(); i++) EXPECT_NEAR(S.LIFCReceptors[i]->OnsetDelay_ms, Expected.Delay_ms[i], 1.0e-3);

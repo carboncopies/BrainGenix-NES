@@ -258,7 +258,7 @@ the presynaptic neuron:
 
 | Presynaptic neuron | `Velocity_mps` | `SynapticDelay_ms` |
 | --- | --- | --- |
-| interneuron | 1.45 | 0.6 |
+| interneuron | 0.6 | 0.2 |
 | all others | 0.37 | 0.6 |
 
 The values are for 33-35 °C. A Netmorph model file can set them by neuron type or
