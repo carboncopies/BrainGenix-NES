@@ -4,6 +4,7 @@
 
 
 // Standard Libraries (BG convention: use <> instead of "")
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include <memory>
@@ -15,6 +16,7 @@
 #include <global.hh>
 #include <network.hh>
 #include <synapse_structure.hh>
+#include <synapse_formation_model.hh>
 #include <fibre_structure.hh>
 //#include <diagnostic.hh>
 //#include <Sampled_Output.hh>
@@ -174,12 +176,39 @@ public:
     }
 };
 
+/**
+ * Path length along the axon from the soma to the far end of each axon
+ * segment, by compartment ID. Filled while the axons are built (parents
+ * first), and used for the conduction delay of each synapse.
+ */
+class AxonPathLengths {
+protected:
+    std::vector<float> End_um;
+public:
+    void Add(int CompartmentID, int ParentCompartmentID, double Length_um) {
+        if (size_t(CompartmentID) >= End_um.size()) End_um.resize(CompartmentID + 1, 0.0f);
+        // The parent of a root segment is the soma, where the path is 0.
+        End_um[CompartmentID] = float((ParentCompartmentID < 0 ? 0.0 : End_um[ParentCompartmentID]) + Length_um);
+    }
+    //! From the soma to the point of the axon segment that is closest to the synapse.
+    double ToSynapse_um(synapse_structure* s) const {
+        fibre_segment* fs = s->AxonSegment();
+        spatial Along(fs->P1); Along -= fs->P0;
+        spatial To(s->P0); To -= fs->P0; // P0 of the synapse is on the axon
+        double Length2 = Along.X()*Along.X() + Along.Y()*Along.Y() + Along.Z()*Along.Z();
+        double Fraction = (Length2 > 0.0) ? (To.X()*Along.X() + To.Y()*Along.Y() + To.Z()*Along.Z()) / Length2 : 0.0;
+        Fraction = std::min(1.0, std::max(0.0, Fraction));
+        return End_um.at(fs->cache.i) - (1.0 - Fraction)*std::sqrt(Length2);
+    }
+};
+
 class LIFCNeuriteBuild: public NeuriteBuild {
 public:
     CoreStructs::SCNeuronStruct DummyN;
     CoreStructs::LIFCNeuronStruct& N;
-    LIFCNeuriteBuild(bool _IsAxon, NetmorphParameters& Params, CoreStructs::LIFCNeuronStruct& _N):
-        NeuriteBuild(_IsAxon, Params, DummyN), N(_N) {}
+    AxonPathLengths& AxonPaths;
+    LIFCNeuriteBuild(bool _IsAxon, NetmorphParameters& Params, CoreStructs::LIFCNeuronStruct& _N, AxonPathLengths& _AxonPaths):
+        NeuriteBuild(_IsAxon, Params, DummyN), N(_N), AxonPaths(_AxonPaths) {}
     virtual void op(fibre_segment* fs) {
         //*** MAYBE FIX REPEATED NAMES
 
@@ -223,6 +252,7 @@ public:
             // Segments are visited parent first; a root segment's parent is the soma.
             int ParentID = fs->Parent() ? fs->Parent()->cache.i : (N.SomaCompartmentIDs.empty() ? -1 : N.SomaCompartmentIDs.front());
             _Params.Sim->SetCompartmentParent(C.ID, ParentID);
+            if (IsAxon) AxonPaths.Add(C.ID, fs->Parent() ? ParentID : -1, fs->Length());
         }
 
     }
@@ -392,6 +422,8 @@ struct LIFCReceptorPars {
 
         ampa_raw.ReceptorPeakConductance_nS = 20e-3;
         ampa_raw.ReceptorQuantity = 49;
+        // The same delay for every synapse: only with axon_delay=fixed or
+        // netmorph_compat=2026.11 in the model file (see LIFCSynapseBuild).
         ampa_raw.HillocDistance_um = 100;
         ampa_raw.Velocity_mps = 1.0;
         ampa_raw.SynapticDelay_ms = 1.0;
@@ -452,8 +484,21 @@ public:
     size_t gaba_found = 0;
     const PSPTiming Dummypsptiming;
     const LIFCReceptorPars& LIFCreceptorpars;
-    LIFCSynapseBuild(NetmorphParameters& Params, const LIFCReceptorPars& _LIFCreceptorpars):
-        SynapseBuild(Params, Dummypsptiming), LIFCreceptorpars(_LIFCreceptorpars) {}
+    const AxonPathLengths& AxonPaths;
+    const axon_delay_settings& AxonDelay;
+    double Velocity_mps = 1.0;     // of the axon of the current presynaptic neuron
+    double SynapticDelay_ms = 1.0;
+    LIFCSynapseBuild(NetmorphParameters& Params, const LIFCReceptorPars& _LIFCreceptorpars, const AxonPathLengths& _AxonPaths):
+        SynapseBuild(Params, Dummypsptiming), LIFCreceptorpars(_LIFCreceptorpars), AxonPaths(_AxonPaths),
+        AxonDelay(Params.Result.base->sfm->axon_delay) {}
+    //! Called for each presynaptic neuron, before its synapses.
+    virtual void neuron_op(neuron* n) {
+        regionslist& Regions = _Params.Result.net->Regions();
+        int r = Regions.find(*n);
+        String RegionName((r >= 0) ? Regions.el(r)->Name() : String("universal"));
+        Velocity_mps = AxonDelay.Conduction_Velocity(n->TypeID(), RegionName);
+        SynapticDelay_ms = AxonDelay.Synaptic_Delay(n->TypeID(), RegionName);
+    }
     virtual void op(synapse* s) {
         #ifdef SPINES_TEST
         synapse_morphology morphology = s->Structure()->get_morphology();
@@ -520,7 +565,6 @@ public:
         /**
          * *** TODO: Structure-to-function improvements:
          * - ReceptorQuantity = int(AMPAChannelsProportion*Synapse_Area_um2/0.0086)
-         * - HillocDistance_um calculated by tracing back from synapse location
          * - Weight specified
          */
         if (R.Neurotransmitter ==  Connections::AMPA) {
@@ -532,6 +576,12 @@ public:
         } else {
             RawData = LIFCreceptorpars.gaba_raw;
             gaba_found++;
+        }
+
+        if (AxonDelay.along_axon) {
+            RawData.HillocDistance_um = AxonPaths.ToSynapse_um(s->Structure());
+            RawData.Velocity_mps = Velocity_mps;
+            RawData.SynapticDelay_ms = SynapticDelay_ms;
         }
 
         R.Weight = 0.2;
@@ -860,8 +910,9 @@ public:
     const DynamicPars Dummydynpars;
     const PSPTiming Dummypsptiming;
     const LIFCNeuronPars& LIFCpars;
-    LIFCNeuronBuild(NetmorphParameters& Params, const LIFCNeuronPars& _LIFCpars):
-        NeuronBuild(Params, Dummydynpars, Dummypsptiming), LIFCpars(_LIFCpars) {}
+    AxonPathLengths& AxonPaths;
+    LIFCNeuronBuild(NetmorphParameters& Params, const LIFCNeuronPars& _LIFCpars, AxonPathLengths& _AxonPaths):
+        NeuronBuild(Params, Dummydynpars, Dummypsptiming), LIFCpars(_LIFCpars), AxonPaths(_AxonPaths) {}
 
     virtual void op(neuron* n) {
 
@@ -910,14 +961,14 @@ public:
         //        terminal segments (and growth cones), etc.
         _Params.Result.base->fs->parsing_fs_type = dendrite_fs;
         //glb_fs->parsing_fs_type = dendrite_fs;
-        LIFCNeuriteBuild dendrites_build(false, _Params, N);
+        LIFCNeuriteBuild dendrites_build(false, _Params, N, AxonPaths);
         n->tree_op(dendrites_build);
         dendrites_build.logerrors();
 
         // 4. Build axons.
         _Params.Result.base->fs->parsing_fs_type = axon_fs;
         //glb_fs->parsing_fs_type = axon_fs;
-        LIFCNeuriteBuild axons_build(true, _Params, N);
+        LIFCNeuriteBuild axons_build(true, _Params, N, AxonPaths);
         n->tree_op(axons_build);
         axons_build.logerrors();
 
@@ -1071,7 +1122,8 @@ bool BuildLIFCFromNetmorphNetwork(NetmorphParameters& _Params) {
     const size_t NeuronsBefore = _Params.Sim->Neurons.size();
     const size_t ReceptorsBefore = _Params.Sim->LIFCReceptors.size();
 
-    LIFCNeuronBuild neuron_build(_Params, LIFCpars);
+    AxonPathLengths AxonPaths;
+    LIFCNeuronBuild neuron_build(_Params, LIFCpars, AxonPaths);
     Net.neuron_op(neuron_build);
     neuron_build.logerrors();
 
@@ -1089,7 +1141,7 @@ bool BuildLIFCFromNetmorphNetwork(NetmorphParameters& _Params) {
     Net.synapse_op(synop);
 
     // Synapses need to be processed after all segments have received IDs.
-    LIFCSynapseBuild synapse_build(_Params, LIFCreceptorpars);
+    LIFCSynapseBuild synapse_build(_Params, LIFCreceptorpars, AxonPaths);
     Net.synapse_op(synapse_build);
     synapse_build.logerrors();
     _Params.Sim->Logger_->Log("AMPA synapses found: "+std::to_string(synapse_build.ampa_found), 6);

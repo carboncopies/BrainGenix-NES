@@ -249,6 +249,31 @@ conductance and the onset delay are computed from Netmorph-style quantities:
 
 `PeakConductance_nS` and `OnsetDelay_ms` are not sent with this route.
 
+### Networks grown by Netmorph
+
+When NES builds a LIFC network from Netmorph, it sets these fields itself.
+`HillocDistance_um` is the path along the axon from the soma to the synapse, so
+each synapse has its own delay. `Velocity_mps` and `SynapticDelay_ms` depend on
+the presynaptic neuron:
+
+| Presynaptic neuron | `Velocity_mps` | `SynapticDelay_ms` |
+| --- | --- | --- |
+| interneuron | 1.45 | 0.6 |
+| all others | 0.37 | 0.6 |
+
+The values are for 33-35 °C. A Netmorph model file can set them by neuron type or
+by region, e.g. `conduction_velocity.pyramidal=0.25;` or `synaptic_delay.KC=0.8;`.
+Sources and limits are in Netmorph's `Source/doc/axon-delays.md`.
+
+Until NES 1.12, every synapse had 100 µm, 1 m/s and 1 ms, so a delay of 1.1 ms
+(1.0001 ms in models built before 2026-12-14). `axon_delay=fixed;` or
+`netmorph_compat=2026.11;` in the model file gives that delay. Stored models keep
+the delays they were saved with.
+
+With grouped receptors (the default), all receptors of one type between two
+neurons act as one, with the median of their delays. Ungrouped receptors each
+use their own delay.
+
 ## Validation
 
 NES refuses settings that cannot be simulated, and logs why:

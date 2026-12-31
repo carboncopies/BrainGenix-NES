@@ -29,6 +29,7 @@
 #include <BG/Common/Logger/Logger.h>
 #include <Netmorph/NetmorphManagerThread.h>
 #include <Netmorph/NetmorphParameters.h>
+#include <synapse_structure.hh>
 #include <Simulator/LIFCompartmental/LIFCNeuron.h>
 #include <Simulator/SimpleCompartmental/SCNeuron.h>
 #include <Simulator/Structs/Simulation.h>
@@ -215,6 +216,27 @@ public:
     }
 };
 
+//! Expected onset delay of each synapse, in the order in which NES makes the
+//! receptors. The path is found by walking back from the synapse to the soma.
+class ExpectedOnsetDelays: public synapse_tree_op {
+public:
+    struct Speed { double Velocity_mps, SynapticDelay_ms; };
+    std::map<std::string, Speed> ByRegion;
+    regionslist& Regions;
+    std::vector<double> Delay_ms, Path_um;
+    ExpectedOnsetDelays(network& Net, std::map<std::string, Speed> _ByRegion): ByRegion(_ByRegion), Regions(Net.Regions()) {}
+    void op(synapse* s) override {
+        fibre_segment* fs = s->Structure()->AxonSegment();
+        // The synapse is on its axon segment, so the first part is a straight line.
+        spatial First(s->Structure()->P0); First -= fs->P0;
+        double Path = std::sqrt(First.X()*First.X() + First.Y()*First.Y() + First.Z()*First.Z());
+        while ((fs = fs->Parent())) Path += fs->Length();
+        const Speed& S = ByRegion.at(Regions.el(Regions.find(*(s->Presynaptic_Neuron())))->Name().chars());
+        Path_um.push_back(Path);
+        Delay_ms.push_back(S.SynapticDelay_ms + 1.0e-3*Path/S.Velocity_mps); // um/(m/s) = 1e-3 ms
+    }
+};
+
 //! Per-neuron compartment lists, from the LIFC neurons' build data.
 struct NeuronLists {
     std::vector<int> Soma, Dendrites, Axons;
@@ -330,6 +352,68 @@ TEST_F(NetmorphConversionTest, test_ReceptorsConnectAxonToDendriteAndShareSynaps
     // One shape per morphological synapse (Netmorph synapse_structure), shared by its receptors.
     EXPECT_EQ(Shapes.size(), Synapses.Structures.size());
     EXPECT_EQ(Sim->LIFCReceptors.size(), [&]{ size_t n = 0; for (auto& [t, c] : Synapses.CountByType) n += c; return n; }());
+}
+
+TEST_F(NetmorphConversionTest, test_OnsetDelayFollowsTheAxon) {
+    ASSERT_TRUE(Params->Result.Status);
+    ExpectedOnsetDelays Expected(*(Params->Result.net), {{"PyrIn", {0.37, 0.6}}, {"PyrMid", {0.37, 0.6}}, {"Int", {1.45, 0.6}}});
+    Params->Result.net->synapse_op(Expected);
+    ASSERT_GT(Expected.Delay_ms.size(), 0u);
+    ASSERT_EQ(Expected.Delay_ms.size(), Sim->LIFCReceptors.size());
+    std::set<float> Distinct;
+    std::map<int, float> DelayOfShape;
+    for (size_t i = 0; i < Expected.Delay_ms.size(); i++) {
+        const auto& R = *(Sim->LIFCReceptors[i]);
+        EXPECT_NEAR(R.OnsetDelay_ms, Expected.Delay_ms[i], 1.0e-3) << "receptor " << i << ", path " << Expected.Path_um[i] << " um";
+        Distinct.insert(R.OnsetDelay_ms);
+        // Receptors of one synapse (AMPA and NMDA) have the same delay.
+        auto It = DelayOfShape.emplace(R.ShapeID, R.OnsetDelay_ms).first;
+        EXPECT_FLOAT_EQ(It->second, R.OnsetDelay_ms);
+    }
+    EXPECT_GT(Distinct.size(), DelayOfShape.size()/2);
+}
+
+namespace {
+
+//! Grows the small network with extra lines in the model file, and hands the result to _Check.
+template <class CheckFunction>
+void GrowWith(BG::Common::Logger::LoggingSystem& Logger, const std::string& TestRoot, const std::string& ExtraLines, CheckFunction _Check) {
+    BG::NES::Simulator::Simulation Sim(&Logger);
+    Sim.OwnerUsername = "netmorph-conversion-test";
+    Sim.SimNeuronClass = BG::NES::Simulator::LIFCNEURONS;
+    BG::NES::Simulator::NetmorphParameters Params;
+    Params.Sim = &Sim;
+    Params.ModelContent = std::string(SmallLIFCModel) + ExtraLines;
+    Params.OutputDirectory = TestRoot + "/netmorph-extra/";
+    std::filesystem::create_directories(Params.OutputDirectory);
+    Params.Progress_percent = 0;
+    BG::NES::Simulator::ExecuteNetmorphOperation(&Logger, &Params);
+    ASSERT_TRUE(Params.Result.Status);
+    ASSERT_GT(Sim.LIFCReceptors.size(), 0u);
+    _Check(Sim, *(Params.Result.net));
+}
+
+} // namespace
+
+// A region goes before a type. Values that make no sense are ignored.
+TEST_F(NetmorphConversionTest, test_OnsetDelaySettingsByTypeAndRegion) {
+    GrowWith(Logger, TestRoot, "conduction_velocity.pyramidal=0.25;\nconduction_velocity.PyrMid=0.5;\nsynaptic_delay.Int=0.0;\n"
+                               "synaptic_delay.pyramidal=1.0;\nconduction_velocity.interneuron=0;\nconduction_velocity.NoSuchRegion=3;\n",
+        [](BG::NES::Simulator::Simulation& S, network& Net) {
+            ExpectedOnsetDelays Expected(Net, {{"PyrIn", {0.25, 1.0}}, {"PyrMid", {0.5, 1.0}}, {"Int", {1.45, 0.0}}});
+            Net.synapse_op(Expected);
+            ASSERT_EQ(Expected.Delay_ms.size(), S.LIFCReceptors.size());
+            for (size_t i = 0; i < Expected.Delay_ms.size(); i++) EXPECT_NEAR(S.LIFCReceptors[i]->OnsetDelay_ms, Expected.Delay_ms[i], 1.0e-3);
+        });
+}
+
+// The delay of NES until 1.12 for every synapse: 1 ms + 100 um at 1 m/s.
+TEST_F(NetmorphConversionTest, test_OnsetDelayFixed) {
+    for (std::string Line : {"axon_delay=fixed;\n", "netmorph_compat=2026.11;\n"}) {
+        GrowWith(Logger, TestRoot, Line, [&](BG::NES::Simulator::Simulation& S, network&) {
+            for (auto& R : S.LIFCReceptors) EXPECT_NEAR(R->OnsetDelay_ms, 1.1f, 1.0e-5f) << Line;
+        });
+    }
 }
 
 TEST_F(NetmorphConversionTest, test_ModelSaveLoadKeepsLabelsAndReceptors) {
