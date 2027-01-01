@@ -15,3 +15,6 @@ many of the member funcitons of the ball-and-stick (BS) neuron class.
 
 ---
 Randal A. Koene, 20240311
+
+The equations and parameters are described in
+[Docs/BS-SC.md](../../../../Docs/BS-SC.md).
