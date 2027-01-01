@@ -46,7 +46,7 @@ turns spontaneous activity off; it does not give regular intervals. The first
 spike comes one random interval after the activity is turned on, also when it was
 on before.
 
-Up to NES 1.13.0, LIFC neurons all had an extra spike at the first time step, and
+Up to NES 1.14.0, LIFC neurons all had an extra spike at the first time step, and
 neurons of any class could all spike at once when spontaneous activity was turned
 on again after a pause.
 
@@ -69,7 +69,7 @@ reporting (e.g. `Simulation/GetSomaPositions`) and does not change the dynamics.
 - **Soma radius:** the `SomaRadius` from `Simulation/GetSomaPositions` is half the
   largest dimension of the soma's bounding box. Cylinders have no bounding box yet
   (`CylinderBase::GetBoundingBox`), so an SC or LIFC soma made of a cylinder gets
-  radius 0. Spheres, as in networks grown by Netmorph, are right. Up to NES 1.13.0,
+  radius 0. Spheres, as in networks grown by Netmorph, are right. Up to NES 1.14.0,
   the radius was meaningless for all SC neurons.
 
 ## Keeping these pages right
