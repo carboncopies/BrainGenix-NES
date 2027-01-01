@@ -26,6 +26,7 @@
 #include <set>
 
 #include <iostream>
+#include <Util/PackedArray.h>
 #include <Util/StoragePaths.h>
 #include <uuid.h>
 
@@ -1726,10 +1727,10 @@ nlohmann::json Simulation::GetSpikeTimesJSON() const {
     return spiketimes;
 }
 
-nlohmann::json Simulation::GetRecordingJSON() const {
+nlohmann::json Simulation::GetRecordingJSON(bool _Packed) const {
     nlohmann::json recording;
 
-    recording["t_ms"] = nlohmann::json(this->TRecorded_ms);
+    recording["t_ms"] = _Packed ? Util::PackArray(this->TRecorded_ms) : nlohmann::json(this->TRecorded_ms);
 
     // *** The by-neural-circuit version is presently not being used.
     // if (!this->NeuralCircuits.empty()) {
@@ -1747,7 +1748,7 @@ nlohmann::json Simulation::GetRecordingJSON() const {
         nlohmann::json & neuron_recordings = recording.at("neurons");
         for (const auto & neuron_ptr : this->Neurons) {
             assert(neuron_ptr);
-            neuron_recordings[std::to_string(neuron_ptr->ID)] = neuron_ptr->GetRecordingJSON();
+            neuron_recordings[std::to_string(neuron_ptr->ID)] = neuron_ptr->GetRecordingJSON(_Packed);
         }
 
     // }

@@ -818,7 +818,13 @@ std::string SimulationRPCInterface::SimulationGetSpikeTimes(std::string _JSONReq
 void SimulationRPCInterface::SimulationGetRecordingTask(API::ManagerTaskData & TaskData) {
 
     nlohmann::json Output;
-    Output["Recording"] = TaskData.InputSim->GetRecordingJSON(); //TaskData.InputSim->RecordingBlob;
+    try {
+        Output["Recording"] = TaskData.InputSim->GetRecordingJSON(TaskData.InputFlags[0]); //TaskData.InputSim->RecordingBlob;
+    } catch (const std::exception& E) {
+        Logger_->Log(std::string("Simulation/GetRecording failed: ") + E.what(), 8);
+        TaskData.SetStatus(API::ManagerTaskStatus::GeneralFailure);
+        return;
+    }
 
     TaskData.Finish(std::move(Output), API::ManagerTaskStatus::Success); // Signal task done
 }
@@ -834,6 +840,9 @@ void SimulationGetRecordingTaskThread(SimulationRPCInterface* _Manager, API::Man
  * the NES request timeout, so this is a managed request and completion should
  * be tested with ManTaskStatus. The recording is then found in the "Recording"
  * field of the ManTaskStatus response.
+ *
+ * With the optional parameter Packed = true the arrays of numbers come in a
+ * compact, exact form (see Util/PackedArray.h and Docs/API.md).
  */
 std::string SimulationRPCInterface::SimulationGetRecording(std::string _JSONRequest) {
     API::HandlerData Handle(_JSONRequest, Logger_, "Simulation/GetRecording", &Simulations_);
@@ -841,10 +850,17 @@ std::string SimulationRPCInterface::SimulationGetRecording(std::string _JSONRequ
         return Handle.ErrResponse();
     }
 
+    bool Packed = false;
+    nlohmann::json::iterator PackedPar;
+    if (Handle.FindPar("Packed", PackedPar, true) && !Handle.GetParBool("Packed", Packed)) {
+        return Handle.ErrResponse();
+    }
+
     // Prepare data structure for task
     std::unique_ptr<API::ManagerTaskData> SimulationGetRecordingTaskData = std::make_unique<API::ManagerTaskData>(API::SimulationGetRecordingTask);
 
     SimulationGetRecordingTaskData->InputSim = Handle.Sim();
+    SimulationGetRecordingTaskData->InputFlags[0] = Packed;
 
     // Add task with fresh task status and get task ID to be returned to requestor
     int TaskID = AddManagerTask(SimulationGetRecordingTaskData, SimulationGetRecordingTaskThread);

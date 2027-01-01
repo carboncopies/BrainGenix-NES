@@ -3,10 +3,13 @@
 
 #include <RPC/APIStatusCode.h>
 #include <RPC/RPCHandlerHelper.h>
+#include <Simulator/Structs/Simulation.h>
 #include <Util/Metadata.h>
+#include <Util/RecordingStorage.h>
 #include <Util/StoragePaths.h>
 #include <VSDA/EM/NeuroglancerConversionPool/NeuroglancerConverter.h>
 
+#include <cpp-base64/base64.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -62,7 +65,7 @@ std::string Error(API::HandlerData& _Handle, API::BGStatusCode _Code, const std:
 std::string ReadKindAndID(API::HandlerData& _Handle, Meta::Kind& _Kind, std::string& _ID) {
     const nlohmann::json& Request = _Handle.ReqJSON();
     if (!Request.contains("Kind") || !Request["Kind"].is_string()) {
-        return "Kind is missing (NetmorphOutput, SavedSimulation, Model, Renders or NeuroglancerDataset)";
+        return "Kind is missing (NetmorphOutput, SavedSimulation, Model, Renders, NeuroglancerDataset or Recording)";
     }
     _Kind = Meta::KindFromName(Request["Kind"].get<std::string>());
     if (_Kind == Meta::Kind::Unknown) {
@@ -128,6 +131,8 @@ StorageRPCInterface::StorageRPCInterface(BG::Common::Logger::LoggingSystem* _Log
     _RPCManager->AddRoute("Storage/SetMetadata",        std::bind(&StorageRPCInterface::SetMetadata, this, std::placeholders::_1));
     _RPCManager->AddRoute("Storage/SetDoNotDelete",     std::bind(&StorageRPCInterface::SetDoNotDelete, this, std::placeholders::_1));
     _RPCManager->AddRoute("Storage/GetNeuroglancerURL", std::bind(&StorageRPCInterface::GetNeuroglancerURL, this, std::placeholders::_1));
+    _RPCManager->AddRoute("Simulation/SaveRecording",   std::bind(&StorageRPCInterface::SaveRecording, this, std::placeholders::_1));
+    _RPCManager->AddRoute("Storage/GetRecordingFile",   std::bind(&StorageRPCInterface::GetRecordingFile, this, std::placeholders::_1));
 }
 
 
@@ -267,6 +272,16 @@ std::string StorageRPCInterface::List(std::string _JSONRequest) {
         for (const char* Key : {"batch", "sample", "description"}) {
             if (User.contains(Key)) {
                 Item[std::string(1, char(std::toupper(Key[0]))) + (Key + 1)] = User[Key];
+            }
+        }
+        if (Kind == Meta::Kind::Recording) {
+            for (auto [Key, Field] : {std::pair<const char*, const char*>{"Example", "example"}, {"Condition", "condition"}}) {
+                if (User.contains(Field)) {
+                    Item[Key] = User[Field];
+                }
+            }
+            if (User.contains("stimulation") && User["stimulation"].is_object() && User["stimulation"].contains("name")) {
+                Item["Stimulation"] = User["stimulation"]["name"];
             }
         }
         if (Kind == Meta::Kind::NetmorphOutput && Netmorph_ != nullptr) {
@@ -525,6 +540,131 @@ std::string StorageRPCInterface::GetNeuroglancerURL(std::string _JSONRequest) {
     Response["Owner"] = Owner;
     Response["Segmentation"] = Segmentation;
     Response["NeuroglancerURL"] = Simulator::VSDA::GenerateNeuroglancerURL(ID, Segmentation);
+    return Response.dump();
+}
+
+/**
+ * Stores a recording of this simulation: an HDF5 file made by PythonClient, sent in pieces.
+ * Every piece carries the whole request, so NES keeps nothing between them.
+ *
+ * Request: {"SimulationID": ..., "RecordingID": "<UUID made by the client>", "Offset": 0, "Data": "<base64>",
+ *           "FileBytes": ..., "SHA256": "<of the whole file>", "ClientContext": {...}, "Metadata": {...}}
+ * Reply:   {"StatusCode": 0, "RecordingID": ..., "Owner": ..., "Complete": true after the last piece}
+ *
+ * The request is never logged or stored for replay: it can be large, and loading a save
+ * must not store the recording again.
+ */
+std::string StorageRPCInterface::SaveRecording(std::string _JSONRequest) {
+    const std::string Route = "Simulation/SaveRecording";
+    API::HandlerData Handle(_JSONRequest, Logger_, Route, Simulations_);
+    if (Handle.HasError()) {
+        return Error(Handle, Handle.GetStatus(), "the simulation does not exist, is busy, or is someone else's", Logger_, Route);
+    }
+    const nlohmann::json& Request = Handle.ReqJSON();
+    for (const char* Key : {"RecordingID", "Data", "SHA256"}) {
+        if (!Request.contains(Key) || !Request[Key].is_string()) {
+            return Error(Handle, API::BGStatusInvalidParametersPassed, std::string(Key) + " must be a string", Logger_, Route);
+        }
+    }
+    for (const char* Key : {"Offset", "FileBytes"}) {
+        if (!Request.contains(Key) || !Request[Key].is_number_integer()) {
+            return Error(Handle, API::BGStatusInvalidParametersPassed, std::string(Key) + " must be a whole number", Logger_, Route);
+        }
+    }
+    nlohmann::json ClientContext, UserFields;
+    bool Unused = false;
+    std::string Why;
+    if (!Meta::ParseCreateRequest(Request, ClientContext, UserFields, Unused, Why, false)) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
+    }
+
+    Simulator::Simulation* Sim = Handle.Sim();
+    if (Sim->TRecorded_ms.empty()) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, "this simulation has not recorded anything", Logger_, Route);
+    }
+
+    Util::Recordings::Piece Piece;
+    Piece.Owner = Util::Storage::SanitizeUsername(Sim->OwnerUsername);
+    Piece.ID = Request["RecordingID"].get<std::string>();
+    Piece.Offset = Request["Offset"].get<int64_t>();
+    Piece.FileBytes = Request["FileBytes"].get<int64_t>();
+    Piece.SHA256 = Request["SHA256"].get<std::string>();
+    try {
+        Piece.Data = base64_decode(Request["Data"].get_ref<const std::string&>());
+    } catch (const std::exception&) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, "Data is not base64", Logger_, Route);
+    }
+
+    nlohmann::json Doc = Meta::NewDocument(Meta::Kind::Recording, Piece.ID, Piece.Owner, Handle.RequestUsername());
+    nlohmann::json& Nes = Doc["nes"];
+    Nes["neuron_class"] = (Sim->SimNeuronClass == Simulator::LIFCNEURONS) ? "LIFC" : "SC";
+    Nes["neurons"] = Sim->Neurons.size();
+    Nes["time_steps"] = Sim->TRecorded_ms.size();
+    Nes["t_start_ms"] = Sim->TRecorded_ms.front();
+    Nes["t_end_ms"] = Sim->TRecorded_ms.back();
+    Nes["dt_ms"] = Sim->Dt_ms;
+    Doc["client"] = ClientContext;
+    Doc["user"] = UserFields;
+    Doc["links"] = Sim->Links();
+
+    Util::Recordings::PutResult Result = Util::Recordings::Put(Piece, Doc, Why);
+    if (Result == Util::Recordings::PutResult::Refused) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
+    }
+    if (Result == Util::Recordings::PutResult::Failed) {
+        return Error(Handle, API::BGStatusGeneralFailure, Why, Logger_, Route);
+    }
+    bool Complete = Result == Util::Recordings::PutResult::Complete;
+    if (Complete) {
+        Logger_->Log("Stored recording " + Piece.ID + " of " + Piece.Owner, 3);
+    }
+    nlohmann::json Response;
+    Response["StatusCode"] = 0;
+    Response["RecordingID"] = Piece.ID;
+    Response["Owner"] = Piece.Owner;
+    Response["Complete"] = Complete;
+    return Response.dump();
+}
+
+
+/**
+ * Request: {"ID": <recording>, "Owner": "", "Offset": 0, "Length": 16777216} (all but ID optional)
+ * Reply:   {"StatusCode": 0, "Owner": ..., "FileData": "<base64>", "Offset": ..., "Length": ..., "FileBytes": ..., "EOF": true}
+ */
+std::string StorageRPCInterface::GetRecordingFile(std::string _JSONRequest) {
+    const std::string Route = "Storage/GetRecordingFile";
+    API::HandlerData Handle(_JSONRequest, Logger_, Route, Simulations_, true, true);
+    if (Handle.HasError()) {
+        return Handle.ErrResponse();
+    }
+    const nlohmann::json& Request = Handle.ReqJSON();
+    if (!Request.contains("ID") || !Request["ID"].is_string() || !Meta::ValidID(Request["ID"].get<std::string>())) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, "ID is missing or not a valid item name", Logger_, Route);
+    }
+    int64_t Offset = 0, Length = 16*1024*1024;
+    for (auto [Key, Target] : {std::pair<const char*, int64_t*>{"Offset", &Offset}, {"Length", &Length}}) {
+        if (Request.contains(Key)) {
+            if (!Request[Key].is_number_integer()) {
+                return Error(Handle, API::BGStatusInvalidParametersPassed, std::string(Key) + " must be a whole number", Logger_, Route);
+            }
+            *Target = Request[Key].get<int64_t>();
+        }
+    }
+    const std::string ID = Request["ID"].get<std::string>();
+    std::string Why, Data;
+    std::string Owner = Meta::ResolveOwner(Meta::Kind::Recording, ID, Request, Handle.RequestUsername(), Why);
+    int64_t FileBytes = 0;
+    if (Owner.empty() || !Util::Recordings::Get(Owner, ID, Offset, Length, Data, FileBytes, Why)) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
+    }
+    nlohmann::json Response;
+    Response["StatusCode"] = 0;
+    Response["Owner"] = Owner;
+    Response["FileData"] = base64_encode(reinterpret_cast<const unsigned char*>(Data.data()), Data.size());
+    Response["Offset"] = Offset;
+    Response["Length"] = Data.size();
+    Response["FileBytes"] = FileBytes;
+    Response["EOF"] = (Offset + int64_t(Data.size()) >= FileBytes);
     return Response.dump();
 }
 

@@ -295,7 +295,7 @@ public:
     bool IsRecording() const;
     std::unordered_map<std::string, CoreStructs::CircuitRecording> GetRecording();
     nlohmann::json GetSpikeTimesJSON() const;
-    nlohmann::json GetRecordingJSON() const;
+    nlohmann::json GetRecordingJSON(bool _Packed = false) const; // _Packed: see Util/PackedArray.h
 
     nlohmann::json GetCaImagingVoxelsJSON();
     void CalciumImagingRecordAposteriori();

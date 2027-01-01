@@ -1,4 +1,5 @@
 #include <Simulator/BallAndStick/BSNeuron.h>
+#include <Util/PackedArray.h>
 
 #include <algorithm>
 #include <iostream>
@@ -93,9 +94,9 @@ CoreStructs::NeuronRecording BSNeuron::GetRecording() {
     return recording;
 };
 
-nlohmann::json BSNeuron::GetRecordingJSON() const {
+nlohmann::json BSNeuron::GetRecordingJSON(bool _Packed) const {
     nlohmann::json recording;
-    recording["Vm_mV"] = nlohmann::json(this->VmRecorded_mV);
+    recording["Vm_mV"] = _Packed ? Util::PackArray(this->VmRecorded_mV) : nlohmann::json(this->VmRecorded_mV);
     return recording;
 }
 

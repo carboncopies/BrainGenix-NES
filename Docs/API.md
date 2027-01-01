@@ -113,16 +113,22 @@ We use JSON requests, so the route and example requests are listed below:
  - Query: 
 ```json
     [
-        SimulationID: int
+        SimulationID: int,
+        Packed: bool            (optional, default false)
     ]
 ```
- - Response:
+ - Response: a TaskID. This is a managed task: `ManTaskStatus` gives the result when it is done.
 ```json
     [
         StatusCode: ENUM_STATUS_CODE,
-        Recording: json
+        Recording: {"t_ms": [...], "neurons": {"<NeuronID>": {"Vm_mV": [...]}}}
     ]
 ```
+With `Packed`, each list of numbers is replaced by
+`{"Encoding": "f32-shuffle-zlib-base64", "Length": N, "Data": "..."}`. The values are exact, in
+about a sixth of the space. To read one: decode base64, decompress with zlib to 4*N bytes, and
+take value i from the bytes i, N+i, 2*N+i and 3*N+i (a little-endian 32-bit float). PythonClient's
+`GetRecording` does this. A NES without this option ignores it and sends lists.
 
 
 ### Simulation - GetStatus

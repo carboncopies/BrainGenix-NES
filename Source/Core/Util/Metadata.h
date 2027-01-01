@@ -4,7 +4,8 @@
 
 /*
     Description: Metadata files of stored items (Netmorph outputs, saved
-                 simulations, models, renders, Neuroglancer datasets).
+                 simulations, models, renders, Neuroglancer datasets,
+                 recordings).
     Additional Notes: Format and rules in Docs/Metadata.md.
 */
 
@@ -26,7 +27,7 @@ namespace Metadata {
 constexpr int kFormat = 1;
 constexpr size_t kMaxUserSectionBytes = 64 * 1024;
 
-enum class Kind { NetmorphOutput, SavedSimulation, Model, Renders, NeuroglancerDataset, Unknown };
+enum class Kind { NetmorphOutput, SavedSimulation, Model, Renders, NeuroglancerDataset, Recording, Unknown };
 
 std::string KindName(Kind _Kind);
 Kind KindFromName(const std::string& _Name);
@@ -41,6 +42,11 @@ bool ValidID(const std::string& _ID);
 
 // True for "<x>.metadata.json", "metadata.json" and their temporary files.
 bool IsMetadataFile(const std::string& _FileName);
+
+// Folders of recordings that are still being uploaded (Util/RecordingStorage.h).
+// Lists leave them out.
+const std::string kUploadPrefix = ".upload-";
+bool IsUploadFolder(const std::string& _Name);
 
 // The stored item and its metadata file for this owner (no check that they exist).
 std::string ItemPath(Kind _Kind, const std::string& _Owner, const std::string& _ID);

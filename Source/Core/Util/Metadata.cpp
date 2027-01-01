@@ -30,7 +30,7 @@ namespace {
 std::mutex UpdateMtx_; // One read-modify-write of any metadata file at a time.
 std::atomic<uint64_t> TempCounter_{0};
 
-const std::set<std::string> kKnownCategories = {"SavedSimulations", "Models", "NeuroglancerDatasets", "Renders", "Meshes", "NetmorphOutput"};
+const std::set<std::string> kKnownCategories = {"SavedSimulations", "Models", "NeuroglancerDatasets", "Renders", "Meshes", "NetmorphOutput", "Recordings"};
 
 bool EndsWith(const std::string& _S, const std::string& _Suffix) {
     return _S.size() >= _Suffix.size() && _S.compare(_S.size() - _Suffix.size(), _Suffix.size(), _Suffix) == 0;
@@ -47,7 +47,8 @@ bool IsReal(const fs::path& _Path, bool _Directory) {
 }
 
 bool ItemIsDirectory(Kind _Kind) {
-    return _Kind == Kind::NetmorphOutput || _Kind == Kind::Renders || _Kind == Kind::NeuroglancerDataset;
+    return _Kind == Kind::NetmorphOutput || _Kind == Kind::Renders || _Kind == Kind::NeuroglancerDataset
+        || _Kind == Kind::Recording;
 }
 
 // Whether this user's folder has the item (no symlinks on the way).
@@ -67,12 +68,13 @@ std::string KindName(Kind _Kind) {
     case Kind::Model: return "Model";
     case Kind::Renders: return "Renders";
     case Kind::NeuroglancerDataset: return "NeuroglancerDataset";
+    case Kind::Recording: return "Recording";
     default: return "";
     }
 }
 
 Kind KindFromName(const std::string& _Name) {
-    for (Kind K : {Kind::NetmorphOutput, Kind::SavedSimulation, Kind::Model, Kind::Renders, Kind::NeuroglancerDataset}) {
+    for (Kind K : {Kind::NetmorphOutput, Kind::SavedSimulation, Kind::Model, Kind::Renders, Kind::NeuroglancerDataset, Kind::Recording}) {
         if (_Name == KindName(K)) {
             return K;
         }
@@ -87,12 +89,13 @@ std::string KindFolder(Kind _Kind) {
     case Kind::Model: return "Models";
     case Kind::Renders: return "Renders";
     case Kind::NeuroglancerDataset: return "NeuroglancerDatasets";
+    case Kind::Recording: return "Recordings";
     default: return "";
     }
 }
 
 Kind KindFromFolder(const std::string& _Folder) {
-    for (Kind K : {Kind::NetmorphOutput, Kind::SavedSimulation, Kind::Model, Kind::Renders, Kind::NeuroglancerDataset}) {
+    for (Kind K : {Kind::NetmorphOutput, Kind::SavedSimulation, Kind::Model, Kind::Renders, Kind::NeuroglancerDataset, Kind::Recording}) {
         if (_Folder == KindFolder(K)) {
             return K;
         }
@@ -121,6 +124,10 @@ bool IsMetadataFile(const std::string& _FileName) {
     }
     // Temporary files from Update: "<metadata file>.tmp.<pid>.<n>"
     return _FileName.find("metadata.json.tmp.") != std::string::npos;
+}
+
+bool IsUploadFolder(const std::string& _Name) {
+    return _Name.compare(0, kUploadPrefix.size(), kUploadPrefix) == 0;
 }
 
 std::string ItemPath(Kind _Kind, const std::string& _Owner, const std::string& _ID) {
@@ -603,7 +610,8 @@ void ForEachStoredEntry(const std::string& _OwnerFilter,
                 fs::directory_iterator ItemIt(TopIt->path(), fs::directory_options::skip_permission_denied, TE);
                 for (; !TE && ItemIt != End; ItemIt.increment(TE)) {
                     std::error_code IE;
-                    if (ItemIt->is_symlink(IE) || IsMetadataFile(ItemIt->path().filename().string())) {
+                    const std::string ItemName = ItemIt->path().filename().string();
+                    if (ItemIt->is_symlink(IE) || IsMetadataFile(ItemName) || IsUploadFolder(ItemName)) {
                         continue;
                     }
                     if (!_Visit(User, TopName, *ItemIt)) {
