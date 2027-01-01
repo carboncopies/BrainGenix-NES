@@ -270,6 +270,9 @@ We use JSON requests, so the route and example requests are listed below:
     ]
 ```
 
+The neuron classes, their equations and parameters are described in
+[Neurons.md](Neurons.md).
+
 ### Simulation - Compartments - BS - Create
  - Name: `Simulation/Compartments/BS/Create`  
  - Query: 
@@ -293,6 +296,10 @@ We use JSON requests, so the route and example requests are listed below:
     ]
 ```
 
+### Simulation - Compartments - SC - Create
+ - Name: `Simulation/Compartments/SC/Create`  
+ - Query and response: as `Simulation/Compartments/BS/Create`.
+
 ### Simulation - Staple - Create
  - Name: `Simulation/Staple/Create`  
  - Query: 
@@ -314,6 +321,7 @@ We use JSON requests, so the route and example requests are listed below:
 
 ### Simulation - Receptor - Create
  - Name: `Simulation/Receptor/Create`  
+ - For BS and SC neurons. `Conductance_nS` is an inverse strength, see [BS-SC.md](BS-SC.md).
  - Query: 
 ```json
     [
@@ -323,9 +331,8 @@ We use JSON requests, so the route and example requests are listed below:
         Conductance_nS: float,
         TimeConstantRise_ms: float,
         TimeConstantDecay_ms: float,
-        ReceptorPosX_um: float,
-        ReceptorPosY_um: float,
-        ReceptorPosZ_um: float,
+        Neurotransmitter: str,
+        ReceptorMorphology: int,
         Name: str
     ]
 ```
@@ -388,6 +395,28 @@ We use JSON requests, so the route and example requests are listed below:
     [
         StatusCode: ENUM_STATUS_CODE,
         NeuronID: int
+    ]
+```
+
+### Simulation - Neuron - SC - Edit
+ - Name: `Simulation/Neuron/SC/Edit`  
+ - An empty list of neuron IDs means all neurons. Only the fields that are given are changed.
+ - Query: 
+```json
+    [
+        SimulationID: int,
+        NeuronIDs: list,
+        MembranePotential_mV: float (optional),
+        RestingPotential_mV: float (optional),
+        SpikeThreshold_mV: float (optional),
+        DecayTime_ms: float (optional),
+        AfterHyperpolarizationAmplitude_mV: float (optional)
+    ]
+```
+ - Response:
+```json
+    [
+        StatusCode: ENUM_STATUS_CODE
     ]
 ```
 
@@ -790,7 +819,7 @@ units, typical values and the order in which to build a model are in
 ```
 
 ### Simulation - SetSpecificAPTimes
- - Name: `Simulation/PatchClampADC`  
+ - Name: `Simulation/SetSpecificAPTimes`  
  - Query: 
 ```json
     [

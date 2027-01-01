@@ -43,6 +43,11 @@ cd Tools
 
 See [Docs/MacOS.md](Docs/MacOS.md) for prerequisites, MoltenVK notes, and VSDA rendering expectations.
 
+## Neuron models
+
+The neuron classes that NES can simulate, with their equations and parameters, are
+described in [Docs/Neurons.md](Docs/Neurons.md).
+
 ## Output folder
 
 NES writes its output (e.g. Netmorph runs and renderings) under one shared folder,
