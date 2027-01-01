@@ -5,7 +5,7 @@
 /*
     Description: Compact, exact form of a float array inside a JSON response.
     Additional Notes: As JSON text a float takes about 19 characters. Packed, the
-        voltages of a recording are about 8 times smaller and much faster to make.
+        voltages of a recording are about 6 times smaller and 4 times faster to get.
 */
 
 #pragma once

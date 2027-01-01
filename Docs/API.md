@@ -126,7 +126,7 @@ We use JSON requests, so the route and example requests are listed below:
 ```
 With `Packed`, each list of numbers is replaced by
 `{"Encoding": "f32-shuffle-zlib-base64", "Length": N, "Data": "..."}`. The values are exact, in
-about an eighth of the space. To read one: decode base64, decompress with zlib to 4*N bytes, and
+about a sixth of the space. To read one: decode base64, decompress with zlib to 4*N bytes, and
 take value i from the bytes i, N+i, 2*N+i and 3*N+i (a little-endian 32-bit float). PythonClient's
 `GetRecording` does this. A NES without this option ignores it and sends lists.
 
