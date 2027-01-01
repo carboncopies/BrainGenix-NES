@@ -324,7 +324,7 @@ nlohmann::json Neuron::GetSpikeTimesJSON() const {
     return spiketimes;
 }
 
-nlohmann::json Neuron::GetRecordingJSON() const {
+nlohmann::json Neuron::GetRecordingJSON(bool _Packed) const {
     // Placeholder.
     nlohmann::json recording;
     WARNWRONGOOPLEVEL();

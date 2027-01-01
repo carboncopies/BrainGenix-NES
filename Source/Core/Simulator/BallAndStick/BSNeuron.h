@@ -129,7 +129,7 @@ public:
 
     //! Returns the recorded membrane potentials.
     CoreStructs::NeuronRecording GetRecording();
-    nlohmann::json GetRecordingJSON() const;
+    nlohmann::json GetRecordingJSON(bool _Packed = false) const;
 
     //! Tells if the action potential threshold has been crossed.
     bool HasSpiked();

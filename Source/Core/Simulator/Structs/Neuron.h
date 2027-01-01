@@ -199,7 +199,7 @@ struct Neuron {
 
     virtual nlohmann::json GetSpikeTimesJSON() const;
 
-    virtual nlohmann::json GetRecordingJSON() const;
+    virtual nlohmann::json GetRecordingJSON(bool _Packed = false) const; // _Packed: see Util/PackedArray.h
 
     virtual void SetSpontaneousActivity(float mean, float stdev, int Seed);
 
