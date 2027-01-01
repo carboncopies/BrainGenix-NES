@@ -42,8 +42,13 @@ time.
 `Simulation/SetSpontaneousActivity` adds spikes at random intervals, drawn from
 a normal distribution with mean `SpikeIntervalMean_ms` and standard deviation
 `SpikeIntervalStDev_ms`, limited to 0 to 2 × mean. A standard deviation of 0
-turns spontaneous activity off; it does not give regular intervals. LIFC
-neurons have an extra spike at the start, see [Known issues](#known-issues).
+turns spontaneous activity off; it does not give regular intervals. The first
+spike comes one random interval after the activity is turned on, also when it was
+on before.
+
+Up to NES 1.13.0, LIFC neurons all had an extra spike at the first time step, and
+neurons of any class could all spike at once when spontaneous activity was turned
+on again after a pause.
 
 ### Recording
 
@@ -61,15 +66,11 @@ reporting (e.g. `Simulation/GetSomaPositions`) and does not change the dynamics.
 
 ## Known issues
 
-Found while checking these pages against NES 1.13.0 (2027-01-01):
-
-- **LIFC, spontaneous activity:** every neuron with spontaneous activity spikes
-  once at the first time step, all at the same time. BS and SC neurons skip
-  that first spike.
-- **SC, soma radius:** `SCNeuron::GetSomaBoundingBox` looks up its compartments
-  in the list of LIFC compartments, which is empty in an SC simulation. The
-  `SomaRadius` from `Simulation/GetSomaPositions` is therefore meaningless for
-  SC neurons.
+- **Soma radius:** the `SomaRadius` from `Simulation/GetSomaPositions` is half the
+  largest dimension of the soma's bounding box. Cylinders have no bounding box yet
+  (`CylinderBase::GetBoundingBox`), so an SC or LIFC soma made of a cylinder gets
+  radius 0. Spheres, as in networks grown by Netmorph, are right. Up to NES 1.13.0,
+  the radius was meaningless for all SC neurons.
 
 ## Keeping these pages right
 

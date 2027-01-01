@@ -78,6 +78,9 @@ void BSNeuron::SetSpontaneousActivity(float mean, float stdev, int Seed) {
     float b = 2.0*mean;
     this->DtSpontDist = std::make_shared<Distributions::TruncNorm>(a, b, mean, stdev);
     this->DtSpontDist->SetSeed(Seed);
+    // Start with a new interval. A time scheduled with earlier settings may be
+    // long past, and would make all neurons fire at once.
+    this->TSpontNext_ms = _T_SPONT_NEXT_mS_INIT;
 };
 
 //! Keeps track of the membrane potential and the time of update.

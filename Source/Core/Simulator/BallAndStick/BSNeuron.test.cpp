@@ -310,3 +310,17 @@ TEST_F(BSNeuronTest, DISABLED_test_UpdateConvolvedFIFO_default) {
               testBSNeuron->ConvolvedFIFO.back() + 1.0f);
     ASSERT_EQ(testBSNeuron->TCaSamples_ms.back(), 1.6f);
 }
+
+// Turned off and on again, spontaneous activity starts with a new interval, not
+// with the spike that was scheduled before it was turned off.
+TEST_F(BSNeuronTest, test_SpontaneousActivityTurnedOnAgainStartsWithAnInterval) {
+    testBSNeuron->SetSpontaneousActivity(100.0, 10.0, 1);
+    testBSNeuron->Update(0.0, false); // schedules the first spike
+    ASSERT_GT(testBSNeuron->TSpontNext_ms, 0.0);
+    testBSNeuron->SetSpontaneousActivity(100.0, 0.0, 1); // off
+    testBSNeuron->Update(1000.0, false);
+    testBSNeuron->SetSpontaneousActivity(100.0, 10.0, 2);
+    testBSNeuron->Update(1001.0, false);
+    EXPECT_TRUE(testBSNeuron->TAct_ms.empty());
+    EXPECT_GT(testBSNeuron->TSpontNext_ms, 1040.0);
+}

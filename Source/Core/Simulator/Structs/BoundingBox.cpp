@@ -76,6 +76,9 @@ void BoundingBox::Singularity() {
     bb_point1[0] = 0;
     bb_point1[1] = 0;
     bb_point1[2] = 0;
+    bb_point2[0] = 0;
+    bb_point2[1] = 0;
+    bb_point2[2] = 0;
 }
 
 bool IsOverlapping1D(float Max1, float Min1, float Max2, float Min2) {
