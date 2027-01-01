@@ -9,6 +9,7 @@
      Date Created: 2026-12-16
 */
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -319,4 +320,41 @@ TEST_F(LIFCAdaptiveThresholdSimTest, test_CompartmentMismatchIsReported) {
     std::string Warning = Sim->LIFCCompartmentMismatch(N);
     EXPECT_NE(Warning.find("MembraneCapacitance_pF"), std::string::npos) << Warning;
     EXPECT_EQ(Warning.find("RestingPotential_mV"), std::string::npos) << Warning;
+}
+
+// ---- Spontaneous activity (2027-01-01) ----
+
+// The first spontaneous spike comes one random interval after the start. All
+// cells used to fire together in the first time step.
+TEST_F(LIFCAdaptiveThresholdSimTest, test_SpontaneousActivityDoesNotStartWithASpike) {
+    for (int i = 0; i < 5; i++) {
+        AddCell(i, AdaptiveOn());
+        Sim->Neurons.at(i)->SetSpontaneousActivity(100.0f, 10.0f, i + 1);
+    }
+    Sim->RunFor(500.0f);
+    std::vector<float> First;
+    for (const auto & Neuron : Sim->Neurons) {
+        ASSERT_GE(Neuron->TAct_ms.size(), 3u);
+        EXPECT_GT(Neuron->TAct_ms.front(), 40.0f); // mean - 6 standard deviations
+        First.push_back(Neuron->TAct_ms.front());
+    }
+    EXPECT_NE(*std::min_element(First.begin(), First.end()), *std::max_element(First.begin(), First.end()));
+}
+
+// Turned off and on again, it starts with a new interval, not with the spike
+// that was scheduled before it was turned off.
+TEST_F(LIFCAdaptiveThresholdSimTest, test_SpontaneousActivityTurnedOnAgainStartsWithAnInterval) {
+    AddCell(0, AdaptiveOn());
+    auto & Neuron = *Sim->Neurons.at(0);
+    Neuron.SetSpontaneousActivity(100.0f, 10.0f, 1);
+    Sim->RunFor(300.0f);
+    Neuron.SetSpontaneousActivity(100.0f, 0.0f, 1); // off
+    const size_t Before = Neuron.TAct_ms.size();
+    Sim->RunFor(1000.0f);
+    ASSERT_EQ(Neuron.TAct_ms.size(), Before);
+    Neuron.SetSpontaneousActivity(100.0f, 10.0f, 2);
+    Sim->RunFor(40.0f);
+    EXPECT_EQ(Neuron.TAct_ms.size(), Before);
+    Sim->RunFor(160.0f);
+    EXPECT_GT(Neuron.TAct_ms.size(), Before);
 }

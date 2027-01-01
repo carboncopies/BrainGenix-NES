@@ -231,12 +231,16 @@ void LIFCNeuron::check_spiking(float& t, float V_th_adaptive) {
 
     if (TauSpont_ms.stdev != 0) {
         if (t >= TSpontNext_ms) {
-            spike(t);
+            // Before the first interval is drawn there is nothing to fire yet (as in BSNeuron).
+            const bool IsScheduled = (TSpontNext_ms >= 0);
 
             // Obtain interval to the next spontaneous event from the distribution.
             float dt_spont = DtSpontDist->RandomSample(1)[0]; // Generate 1 random sample in a vector, take the 0th element.
             TSpontNext_ms = t + dt_spont;
-            return;
+            if (IsScheduled) {
+                spike(t);
+                return;
+            }
         }
     }
     

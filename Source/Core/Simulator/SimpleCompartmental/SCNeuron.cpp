@@ -79,8 +79,8 @@ BoundingBox SCNeuron::GetSomaBoundingBox(NES::VSDA::WorldInfo& _WorldInfo) {
     BoundingBox bb;
     bool is_first = true;
     for (const auto & CompID : build_data.SomaCompartmentIDs) {
-        if (CompID < Sim.LIFCCompartments.size()) {
-            int ShapeID = Sim.LIFCCompartments.at(CompID).ShapeID;
+        if (CompID < Sim.BSCompartments.size()) {
+            int ShapeID = Sim.BSCompartments.at(CompID).ShapeID;
             auto ShapePtr = Sim.FindShapeByID(ShapeID);
             if (ShapePtr != nullptr) {
                 if (is_first) {
