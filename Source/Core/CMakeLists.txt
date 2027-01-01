@@ -132,6 +132,8 @@ set(MAIN_SOURCES
   ${SRC_DIR}/Core/Util/Metadata.h
   ${SRC_DIR}/Core/Util/PackedArray.cpp
   ${SRC_DIR}/Core/Util/PackedArray.h
+  ${SRC_DIR}/Core/Util/RecordingStorage.cpp
+  ${SRC_DIR}/Core/Util/RecordingStorage.h
   ${SRC_DIR}/Core/Util/SHA256.cpp
   ${SRC_DIR}/Core/Util/SHA256.h
 
@@ -316,6 +318,7 @@ set(UNITTEST_SOURCES
   ${SRC_DIR}/Core/Netmorph/NetmorphConversion.test.cpp
   ${SRC_DIR}/Core/Util/Metadata.test.cpp
   ${SRC_DIR}/Core/Util/PackedArray.test.cpp
+  ${SRC_DIR}/Core/Util/RecordingStorage.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/SynTrQuantalRelease.test.cpp
 )
 # Deactivated (2026-12-15) because they no longer compile: written for the
