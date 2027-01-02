@@ -4,6 +4,7 @@
 #include <RPC/APIStatusCode.h>
 #include <RPC/RPCHandlerHelper.h>
 #include <Simulator/Structs/Simulation.h>
+#include <Util/AnalysisStorage.h>
 #include <Util/Metadata.h>
 #include <Util/RecordingStorage.h>
 #include <Util/StoragePaths.h>
@@ -65,7 +66,7 @@ std::string Error(API::HandlerData& _Handle, API::BGStatusCode _Code, const std:
 std::string ReadKindAndID(API::HandlerData& _Handle, Meta::Kind& _Kind, std::string& _ID) {
     const nlohmann::json& Request = _Handle.ReqJSON();
     if (!Request.contains("Kind") || !Request["Kind"].is_string()) {
-        return "Kind is missing (NetmorphOutput, SavedSimulation, Model, Renders, NeuroglancerDataset or Recording)";
+        return "Kind is missing (NetmorphOutput, SavedSimulation, Model, Renders, NeuroglancerDataset, Recording or Analysis)";
     }
     _Kind = Meta::KindFromName(Request["Kind"].get<std::string>());
     if (_Kind == Meta::Kind::Unknown) {
@@ -133,6 +134,8 @@ StorageRPCInterface::StorageRPCInterface(BG::Common::Logger::LoggingSystem* _Log
     _RPCManager->AddRoute("Storage/GetNeuroglancerURL", std::bind(&StorageRPCInterface::GetNeuroglancerURL, this, std::placeholders::_1));
     _RPCManager->AddRoute("Simulation/SaveRecording",   std::bind(&StorageRPCInterface::SaveRecording, this, std::placeholders::_1));
     _RPCManager->AddRoute("Storage/GetRecordingFile",   std::bind(&StorageRPCInterface::GetRecordingFile, this, std::placeholders::_1));
+    _RPCManager->AddRoute("Storage/SaveAnalysis",       std::bind(&StorageRPCInterface::SaveAnalysis, this, std::placeholders::_1));
+    _RPCManager->AddRoute("Storage/GetAnalysisFile",    std::bind(&StorageRPCInterface::GetAnalysisFile, this, std::placeholders::_1));
 }
 
 
@@ -282,6 +285,13 @@ std::string StorageRPCInterface::List(std::string _JSONRequest) {
             }
             if (User.contains("stimulation") && User["stimulation"].is_object() && User["stimulation"].contains("name")) {
                 Item["Stimulation"] = User["stimulation"]["name"];
+            }
+        }
+        if (Kind == Meta::Kind::Analysis) {
+            for (auto [Key, Field] : {std::pair<const char*, const char*>{"Example", "example"}, {"Results", "results"}}) {
+                if (User.contains(Field)) {
+                    Item[Key] = User[Field];
+                }
             }
         }
         if (Kind == Meta::Kind::NetmorphOutput && Netmorph_ != nullptr) {
@@ -665,6 +675,86 @@ std::string StorageRPCInterface::GetRecordingFile(std::string _JSONRequest) {
     Response["Length"] = Data.size();
     Response["FileBytes"] = FileBytes;
     Response["EOF"] = (Offset + int64_t(Data.size()) >= FileBytes);
+    return Response.dump();
+}
+
+/**
+ * Stores an analysis of stored recordings (Util/AnalysisStorage.h) under the user who sends it.
+ *
+ * Request: {"AnalysisID": "<UUID made by the client>", "Files": {"scores.json": "<base64>", "report.html": "<base64>"},
+ *           "ClientContext": {...}, "Metadata": {...}}
+ * Reply:   {"StatusCode": 0, "AnalysisID": ..., "Owner": ...}
+ */
+std::string StorageRPCInterface::SaveAnalysis(std::string _JSONRequest) {
+    const std::string Route = "Storage/SaveAnalysis";
+    API::HandlerData Handle(_JSONRequest, Logger_, Route, Simulations_, true, true);
+    if (Handle.HasError()) {
+        return Handle.ErrResponse();
+    }
+    const nlohmann::json& Request = Handle.ReqJSON();
+    if (!Request.contains("AnalysisID") || !Request["AnalysisID"].is_string() || !Request.contains("Files") || !Request["Files"].is_object()) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, "AnalysisID must be a string, and Files an object", Logger_, Route);
+    }
+    nlohmann::json ClientContext, UserFields;
+    bool Unused = false;
+    std::string Why;
+    if (!Meta::ParseCreateRequest(Request, ClientContext, UserFields, Unused, Why, false)) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
+    }
+    std::map<std::string, std::string> Files;
+    try {
+        for (const auto& [Name, Data] : Request["Files"].items()) {
+            Files[Name] = base64_decode(Data.get_ref<const std::string&>());
+        }
+    } catch (const std::exception&) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, "the content of Files is not base64", Logger_, Route);
+    }
+    const std::string ID = Request["AnalysisID"].get<std::string>();
+    const std::string Owner = Util::Storage::SanitizeUsername(Handle.RequestUsername());
+    nlohmann::json Doc = Meta::NewDocument(Meta::Kind::Analysis, ID, Owner, Handle.RequestUsername());
+    Doc["client"] = ClientContext;
+    Doc["user"] = UserFields;
+    Util::Analyses::PutResult Result = Util::Analyses::Put(Owner, ID, Files, Doc, Why);
+    if (Result != Util::Analyses::PutResult::Complete) {
+        return Error(Handle, Result == Util::Analyses::PutResult::Refused ? API::BGStatusInvalidParametersPassed : API::BGStatusGeneralFailure,
+                     Why, Logger_, Route);
+    }
+    Logger_->Log("Stored analysis " + ID + " of " + Owner, 3);
+    nlohmann::json Response;
+    Response["StatusCode"] = 0;
+    Response["AnalysisID"] = ID;
+    Response["Owner"] = Owner;
+    return Response.dump();
+}
+
+
+/**
+ * Request: {"ID": <analysis>, "Name": "scores.json" or "report.html", "Owner": ""} (Owner optional)
+ * Reply:   {"StatusCode": 0, "Owner": ..., "Name": ..., "FileData": "<base64>"}
+ */
+std::string StorageRPCInterface::GetAnalysisFile(std::string _JSONRequest) {
+    const std::string Route = "Storage/GetAnalysisFile";
+    API::HandlerData Handle(_JSONRequest, Logger_, Route, Simulations_, true, true);
+    if (Handle.HasError()) {
+        return Handle.ErrResponse();
+    }
+    const nlohmann::json& Request = Handle.ReqJSON();
+    for (const char* Key : {"ID", "Name"}) {
+        if (!Request.contains(Key) || !Request[Key].is_string() || !Meta::ValidID(Request[Key].get<std::string>())) {
+            return Error(Handle, API::BGStatusInvalidParametersPassed, std::string(Key) + " is missing or not valid", Logger_, Route);
+        }
+    }
+    const std::string ID = Request["ID"].get<std::string>(), Name = Request["Name"].get<std::string>();
+    std::string Why, Data;
+    const std::string Owner = Meta::ResolveOwner(Meta::Kind::Analysis, ID, Request, Handle.RequestUsername(), Why);
+    if (Owner.empty() || !Util::Analyses::Get(Owner, ID, Name, Data, Why)) {
+        return Error(Handle, API::BGStatusInvalidParametersPassed, Why, Logger_, Route);
+    }
+    nlohmann::json Response;
+    Response["StatusCode"] = 0;
+    Response["Owner"] = Owner;
+    Response["Name"] = Name;
+    Response["FileData"] = base64_encode(reinterpret_cast<const unsigned char*>(Data.data()), Data.size());
     return Response.dump();
 }
 

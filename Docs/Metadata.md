@@ -1,14 +1,15 @@
 # Metadata of stored NES data
 
 Every item NES stores (Netmorph outputs, saved simulations, models, renders,
-Neuroglancer datasets and recordings) gets a small JSON file that says who made it, with
+Neuroglancer datasets, recordings and analyses) gets a small JSON file that says who made it, with
 which code and client, how the run ended, what it was made from, and whether
 it must be kept. The file sits next to the data, so an item that is copied or
 moved still describes itself.
 
 NES writes it from version 1.9.0. The `Owner` in requests, `simulation_name`,
 the checksum of a loaded model or save, and the protection of marked models are
-from NES 1.12.0 (with PythonClient 1.6.0). Recordings are from NES 1.14.0.
+from NES 1.12.0 (with PythonClient 1.6.0). Recordings are from NES 1.14.0,
+analyses from NES 1.15.0.
 
 This document is the reference. To look at metadata, use the BrainGenix-Manager:
 its tree shows what was made from what, and it edits labels and marks. To write
@@ -42,6 +43,7 @@ Design decisions and their reasons:
 | `Renders` | `<owner>/Renders/<SimulationUUID>/` | `metadata.json` in the folder | the SimulationUUID |
 | `NeuroglancerDataset` | `<owner>/NeuroglancerDatasets/<ID>/` and `<owner>/Meshes/<ID>/` | `metadata.json` in the dataset folder | the dataset UUID |
 | `Recording` | `<owner>/Recordings/<ID>/recording.h5` | `metadata.json` in the folder | a UUID made by PythonClient |
+| `Analysis` | `<owner>/Analyses/<ID>/` (`scores.json`, `report.html`) | `metadata.json` in the folder | a UUID made by PythonClient |
 
 - A Netmorph output also keeps the model text NES grew it from, as
   `model.netmorph` in the output folder.
@@ -191,6 +193,7 @@ the simulation that was saved.
 | Renders | `simulation`; `netmorph_output` |
 | NeuroglancerDataset | `simulation`; `netmorph_output`; `renders` (the render folder ID) and `region` |
 | Recording | the same as a saved simulation |
+| Analysis | `recordings`: a list of `{"condition", "role", "id", "owner", "sha256"}`, where `role` is `ground_truth` or `submission`; no `simulation`, as an analysis compares several |
 
 `loaded_from` is `{"kind": "SavedSimulation" or "Model", "id": …, "owner": …,
 "sha256": …}`. `owner` is whose save or model it was, as several users can have
@@ -277,6 +280,7 @@ All are reached through the API's `/NES` endpoint, like other NES routes.
 | render requests (`VSDA/EM/…`, `VSDA/Ca/…`) | `Renders/<SimulationUUID>/metadata.json`, when the first image is written |
 | `VSDA/EM/PrepareNeuroglancerDataset` (conversion) | `metadata.json` in the dataset folder |
 | `Simulation/SaveRecording` | `metadata.json` in the recording's folder, when the file is complete |
+| `Storage/SaveAnalysis` | `metadata.json` in the analysis's folder |
 | `Simulation/Load`, `Simulation/LoadModel` | nothing stored; the simulation remembers what it was loaded from for later items |
 
 New optional request fields on `Netmorph/StartSimulation`, `Simulation/Save`
@@ -310,11 +314,13 @@ save still loads.
 
 | Route | Request | Reply | Who may |
 | --- | --- | --- | --- |
-| `Storage/List` | `Kind` (or `""` for all), optional `Owner`, `DoNotDelete` (true/false), `Tag`, `Simulation` (a SimulationUUID) | `Items`: each with `Kind`, `ID`, `Owner`, `HasMetadata`, `Created`, `Modified` (Unix seconds: when the content last changed, from `nes.finished` or `nes.last_modified` when known, else the file or folder time), `Outcome`, `TotalBytes`, `DoNotDelete`, `Tags`, `Links`, `SHA256` (saves and models, when known; from NES 1.12.0), and `Batch`, `Sample`, `Description` when set; `InProgress` for Netmorph outputs; `Example`, `Condition` and `Stimulation` (its name) for recordings, when set; `Truncated` (more than 20,000 items) | anyone |
+| `Storage/List` | `Kind` (or `""` for all), optional `Owner`, `DoNotDelete` (true/false), `Tag`, `Simulation` (a SimulationUUID) | `Items`: each with `Kind`, `ID`, `Owner`, `HasMetadata`, `Created`, `Modified` (Unix seconds: when the content last changed, from `nes.finished` or `nes.last_modified` when known, else the file or folder time), `Outcome`, `TotalBytes`, `DoNotDelete`, `Tags`, `Links`, `SHA256` (saves and models, when known; from NES 1.12.0), and `Batch`, `Sample`, `Description` when set; `InProgress` for Netmorph outputs; `Example`, `Condition` and `Stimulation` (its name) for recordings, and `Example` and `Results` for analyses, when set; `Truncated` (more than 20,000 items) | anyone |
 | `Storage/GetMetadata` | `Kind`, `ID`, optional `Owner` | `Metadata` (the whole file; `{}` if none), `HasMetadata`, `Owner` | anyone |
 | `Storage/SetMetadata` | `Kind`, `ID`, `Fields` (object), optional `Owner`, `Remove` (list of keys) | `Metadata` after the change | owner or admin |
 | `Storage/SetDoNotDelete` | `Kind`, `ID`, `Value` (true/false), optional `Owner`, `Reason` | `Metadata` after the change | owner or admin |
 | `Storage/GetRecordingFile` | `ID`, optional `Owner`, `Offset`, `Length` (default 16 MiB, at most 64 MiB) | `FileData` (base64), `Offset`, `Length`, `FileBytes`, `EOF`, `Owner` | anyone |
+| `Storage/SaveAnalysis` | `AnalysisID` (a UUID the client makes), `Files` (`{"scores.json": base64, "report.html": base64}`, at most 32 MiB together), optional `ClientContext`, `Metadata` | `AnalysisID`, `Owner` | anyone; the analysis is theirs |
+| `Storage/GetAnalysisFile` | `ID`, `Name` (`scores.json` or `report.html`), optional `Owner` | `FileData` (base64), `Name`, `Owner` | anyone |
 | `Storage/GetNeuroglancerURL` | `ID` (dataset UUID), optional `Owner` | `NeuroglancerURL`, with `URL_BASE_STRING` for the client to replace, as `VSDA/EM/GetNeuroglancerDatasetURL` gives it; `Segmentation`; `Owner` | anyone |
 
 Errors: `StatusCode` 2 with an `Error` text for a bad request or an unknown
@@ -366,6 +372,28 @@ again after a network error. Until the file is complete and its checksum is righ
 it is in `Recordings/.upload-<ID>/`, which no list shows. What is left of an upload
 that stopped is removed after a day, when that user stores another recording.
 
+## Analyses
+
+An analysis compares recordings of a submission with recordings of the ground
+truth that had the same stimulation. It is made outside NES, by
+`analyse_recordings.py` of the data-science repository, and stored with
+`Storage/SaveAnalysis`: the scores (`scores.json`) and a page that shows them
+(`report.html`). An analysis has a unique ID and is never overwritten.
+
+NES reads from `scores.json` which recordings were compared: for each of its
+`conditions`, the `id` of the `ground_truth` and the `submission`. It looks them up
+in the storage and writes them to `links.recordings`. It refuses an analysis of
+recordings that aren't stored, or whose `sha256` is not that of the stored file.
+
+| Key in `user` | Meaning |
+| --- | --- |
+| `example` | what the networks are an example of, as for recordings |
+| `results` | the main numbers, for lists: the likeness per condition and profile, and the performance |
+
+`report.html` is a page with a script, made by whoever stored the analysis. A
+program that shows it should treat it as a page of someone else: no access to the
+program's own session, and no network access.
+
 ## PythonClient
 
 | Method | Route |
@@ -377,6 +405,8 @@ that stopped is removed after a day, when that user stores another recording.
 | `Storage_GetNeuroglancerURL(id, url_base=None, owner="")` | `Storage/GetNeuroglancerURL` |
 | `Sim.SaveRecording(Neurons, Trials, Stimulation, Metadata, Weights, Voltages)` | `Simulation/SaveRecording` |
 | `Storage_FetchRecording(id, path="", owner="")` | `Storage/GetRecordingFile` |
+| `Storage_SaveAnalysis(folder, metadata={})` | `Storage/SaveAnalysis` |
+| `Storage_FetchAnalysis(id, folder="", owner="")` | `Storage/GetAnalysisFile` |
 | `Netmorph_ListOutputs(owner="")` | `Netmorph/ListOutputs`, now for any user |
 | `Sim.ModelLoad(name, owner="")` | `Simulation/LoadModel` |
 

@@ -3,13 +3,11 @@
 //=================================================================//
 
 #include <Util/RecordingStorage.h>
+#include <Util/ItemFiles.h>
 #include <Util/Metadata.h>
 #include <Util/SHA256.h>
-#include <Util/StoragePaths.h>
 
 #include <algorithm>
-#include <cerrno>
-#include <ctime>
 #include <filesystem>
 #include <regex>
 
@@ -25,66 +23,19 @@ namespace NES {
 namespace Util {
 namespace Recordings {
 
+using ItemFiles::File;
+using ItemFiles::OpenIn;
+using ItemFiles::SizeOf;
+
 namespace {
 
 const std::string kHDF5Signature("\x89HDF\r\n\x1a\n", 8);
-
-// Closes the file when it goes out of scope.
-struct File {
-    int FD;
-    explicit File(int _FD): FD(_FD) {}
-    File(const File&) = delete;
-    File& operator=(const File&) = delete;
-    ~File() { if (FD >= 0) close(FD); }
-};
-
-// The storage is writable for everyone, so never follow a symlink in it.
-int OpenIn(const fs::path& _Folder, int _Flags) {
-    File Parent(open(_Folder.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-    if (Parent.FD < 0) return -1;
-    File Folder(openat(Parent.FD, _Folder.filename().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-    if (Folder.FD < 0) return -1;
-    return openat(Folder.FD, kFileName.c_str(), _Flags | O_NOFOLLOW | O_CLOEXEC, 0666);
-}
-
-int64_t SizeOf(int _FD) {
-    struct stat Info;
-    return (_FD >= 0 && fstat(_FD, &Info) == 0 && S_ISREG(Info.st_mode)) ? int64_t(Info.st_size) : -1;
-}
-
-bool WriteAll(int _FD, const std::string& _Data, int64_t _Offset) {
-    size_t Done = 0;
-    while (Done < _Data.size()) {
-        ssize_t N = pwrite(_FD, _Data.data() + Done, _Data.size() - Done, off_t(_Offset + int64_t(Done)));
-        if (N < 0 && errno == EINTR) continue;
-        if (N <= 0) return false;
-        Done += size_t(N);
-    }
-    return true;
-}
-
-// Removes what is left of uploads that stopped halfway, and nothing else.
-void RemoveExpiredUploads(const fs::path& _Recordings) {
-    std::error_code Error;
-    for (fs::directory_iterator It(_Recordings, Error), End; !Error && It != End; It.increment(Error)) {
-        const std::string Name = It->path().filename().string();
-        if (!Meta::IsUploadFolder(Name) || !ValidRecordingID(Name.substr(Meta::kUploadPrefix.size()))) continue;
-        struct stat Info;
-        fs::path Part = It->path() / kFileName;
-        if (lstat(Part.c_str(), &Info) != 0 && lstat(It->path().c_str(), &Info) != 0) continue;
-        if (std::time(nullptr) - Info.st_mtime < kUploadExpires_s) continue;
-        unlink(Part.c_str());
-        unlink((It->path() / "metadata.json").c_str());
-        rmdir(It->path().c_str()); // only when empty
-    }
-}
 
 } // namespace
 
 
 bool ValidRecordingID(const std::string& _ID) {
-    static const std::regex UUID("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
-    return std::regex_match(_ID, UUID);
+    return ItemFiles::ValidUUID(_ID);
 }
 
 PutResult Put(const Piece& _Piece, nlohmann::json _Metadata, std::string& _Why) {
@@ -120,18 +71,13 @@ PutResult Put(const Piece& _Piece, nlohmann::json _Metadata, std::string& _Why) 
     }
 
     if (_Piece.Offset == 0) {
-        if (!Storage::EnsureUserRoot(_Piece.Owner)) {
-            _Why = "cannot make the user's folder";
+        if (!ItemFiles::StartUpload(_Piece.Owner, Folder, {kFileName})) {
+            _Why = "cannot make the folder for the recording";
             return PutResult::Failed;
         }
-        fs::create_directory(Final.parent_path(), Error);
-        if (!Error) Storage::ApplyWorldRwx(Final.parent_path().string());
-        RemoveExpiredUploads(Final.parent_path());
-        fs::create_directory(Folder, Error);
-        if (!Error) Storage::ApplyWorldRwx(Folder.string());
     }
     {
-        File Part(OpenIn(Folder, O_RDWR | (_Piece.Offset == 0 ? O_CREAT : 0)));
+        File Part(OpenIn(Folder, kFileName, O_RDWR | (_Piece.Offset == 0 ? O_CREAT : 0)));
         const int64_t Before = SizeOf(Part.FD);
         if (Before < 0) {
             _Why = _Piece.Offset == 0 ? "cannot make the file" : "there is no upload with this ID; start again with the first piece";
@@ -141,7 +87,7 @@ PutResult Put(const Piece& _Piece, nlohmann::json _Metadata, std::string& _Why) 
             _Why = "a piece is missing: there are " + std::to_string(Before) + " bytes so far";
             return PutResult::Refused;
         }
-        if (!WriteAll(Part.FD, _Piece.Data, _Piece.Offset)) {
+        if (!ItemFiles::WriteAll(Part.FD, _Piece.Data, _Piece.Offset)) {
             _Why = "cannot write the file (is the disk full?)";
             return PutResult::Failed;
         }
@@ -181,22 +127,15 @@ bool Get(const std::string& _Owner, const std::string& _ID, int64_t _Offset, int
         _Why = "ID, Offset or Length is not valid";
         return false;
     }
-    File Stored(OpenIn(Meta::ItemPath(Meta::Kind::Recording, _Owner, _ID), O_RDONLY));
+    File Stored(OpenIn(Meta::ItemPath(Meta::Kind::Recording, _Owner, _ID), kFileName, O_RDONLY));
     _FileBytes = SizeOf(Stored.FD);
     if (_FileBytes < 0 || _Offset > _FileBytes) {
         _Why = _FileBytes < 0 ? "the recording has no file" : "Offset is past the end of the file";
         return false;
     }
-    _Data.assign(size_t(std::min({_Length, kMaxPieceBytes, _FileBytes - _Offset})), '\0');
-    size_t Done = 0;
-    while (Done < _Data.size()) {
-        ssize_t N = pread(Stored.FD, _Data.data() + Done, _Data.size() - Done, off_t(_Offset + int64_t(Done)));
-        if (N < 0 && errno == EINTR) continue;
-        if (N <= 0) {
-            _Why = "cannot read the file";
-            return false;
-        }
-        Done += size_t(N);
+    if (!ItemFiles::ReadAll(Stored.FD, _Data, _Offset, std::min({_Length, kMaxPieceBytes, _FileBytes - _Offset}))) {
+        _Why = "cannot read the file";
+        return false;
     }
     return true;
 }

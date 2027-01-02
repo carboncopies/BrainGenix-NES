@@ -23,7 +23,6 @@ namespace Recordings {
 
 constexpr int64_t kMaxPieceBytes = 64*1024*1024;
 constexpr int64_t kMaxFileBytes = int64_t(8)*1024*1024*1024;
-constexpr int64_t kUploadExpires_s = 24*3600; // an upload without new pieces for this long is removed
 const std::string kFileName = "recording.h5";
 
 // Recordings have the ID that the client made: a UUID in lower case.

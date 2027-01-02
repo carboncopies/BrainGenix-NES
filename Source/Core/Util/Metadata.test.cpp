@@ -77,7 +77,7 @@ TEST(MetadataNamesTest, test_IDsAndMetadataFiles) {
     EXPECT_TRUE(Meta::IsMetadataFile("metadata.json.tmp.123.4"));
     EXPECT_FALSE(Meta::IsMetadataFile("model.netmorph"));
     for (Meta::Kind K : {Meta::Kind::NetmorphOutput, Meta::Kind::SavedSimulation, Meta::Kind::Model,
-                         Meta::Kind::Renders, Meta::Kind::NeuroglancerDataset, Meta::Kind::Recording}) {
+                         Meta::Kind::Renders, Meta::Kind::NeuroglancerDataset, Meta::Kind::Recording, Meta::Kind::Analysis}) {
         EXPECT_EQ(Meta::KindFromName(Meta::KindName(K)), K);
         EXPECT_EQ(Meta::KindFromFolder(Meta::KindFolder(K)), K);
     }

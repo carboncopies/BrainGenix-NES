@@ -130,6 +130,10 @@ set(MAIN_SOURCES
   ${SRC_DIR}/Core/Util/StoragePaths.h
   ${SRC_DIR}/Core/Util/Metadata.cpp
   ${SRC_DIR}/Core/Util/Metadata.h
+  ${SRC_DIR}/Core/Util/AnalysisStorage.cpp
+  ${SRC_DIR}/Core/Util/AnalysisStorage.h
+  ${SRC_DIR}/Core/Util/ItemFiles.cpp
+  ${SRC_DIR}/Core/Util/ItemFiles.h
   ${SRC_DIR}/Core/Util/PackedArray.cpp
   ${SRC_DIR}/Core/Util/PackedArray.h
   ${SRC_DIR}/Core/Util/RecordingStorage.cpp
@@ -320,6 +324,7 @@ set(UNITTEST_SOURCES
   ${SRC_DIR}/Core/Util/Metadata.test.cpp
   ${SRC_DIR}/Core/Util/PackedArray.test.cpp
   ${SRC_DIR}/Core/Util/RecordingStorage.test.cpp
+  ${SRC_DIR}/Core/Util/AnalysisStorage.test.cpp
   ${SRC_DIR}/Core/Simulator/Structs/SynTrQuantalRelease.test.cpp
 )
 # Deactivated (2026-12-15) because they no longer compile: written for the
