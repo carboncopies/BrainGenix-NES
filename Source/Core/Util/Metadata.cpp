@@ -30,7 +30,7 @@ namespace {
 std::mutex UpdateMtx_; // One read-modify-write of any metadata file at a time.
 std::atomic<uint64_t> TempCounter_{0};
 
-const std::set<std::string> kKnownCategories = {"SavedSimulations", "Models", "NeuroglancerDatasets", "Renders", "Meshes", "NetmorphOutput", "Recordings"};
+const std::set<std::string> kKnownCategories = {"SavedSimulations", "Models", "NeuroglancerDatasets", "Renders", "Meshes", "NetmorphOutput", "Recordings", "Analyses"};
 
 bool EndsWith(const std::string& _S, const std::string& _Suffix) {
     return _S.size() >= _Suffix.size() && _S.compare(_S.size() - _Suffix.size(), _Suffix.size(), _Suffix) == 0;
@@ -48,7 +48,7 @@ bool IsReal(const fs::path& _Path, bool _Directory) {
 
 bool ItemIsDirectory(Kind _Kind) {
     return _Kind == Kind::NetmorphOutput || _Kind == Kind::Renders || _Kind == Kind::NeuroglancerDataset
-        || _Kind == Kind::Recording;
+        || _Kind == Kind::Recording || _Kind == Kind::Analysis;
 }
 
 // Whether this user's folder has the item (no symlinks on the way).
@@ -69,12 +69,13 @@ std::string KindName(Kind _Kind) {
     case Kind::Renders: return "Renders";
     case Kind::NeuroglancerDataset: return "NeuroglancerDataset";
     case Kind::Recording: return "Recording";
+    case Kind::Analysis: return "Analysis";
     default: return "";
     }
 }
 
 Kind KindFromName(const std::string& _Name) {
-    for (Kind K : {Kind::NetmorphOutput, Kind::SavedSimulation, Kind::Model, Kind::Renders, Kind::NeuroglancerDataset, Kind::Recording}) {
+    for (Kind K : {Kind::NetmorphOutput, Kind::SavedSimulation, Kind::Model, Kind::Renders, Kind::NeuroglancerDataset, Kind::Recording, Kind::Analysis}) {
         if (_Name == KindName(K)) {
             return K;
         }
@@ -90,12 +91,13 @@ std::string KindFolder(Kind _Kind) {
     case Kind::Renders: return "Renders";
     case Kind::NeuroglancerDataset: return "NeuroglancerDatasets";
     case Kind::Recording: return "Recordings";
+    case Kind::Analysis: return "Analyses";
     default: return "";
     }
 }
 
 Kind KindFromFolder(const std::string& _Folder) {
-    for (Kind K : {Kind::NetmorphOutput, Kind::SavedSimulation, Kind::Model, Kind::Renders, Kind::NeuroglancerDataset, Kind::Recording}) {
+    for (Kind K : {Kind::NetmorphOutput, Kind::SavedSimulation, Kind::Model, Kind::Renders, Kind::NeuroglancerDataset, Kind::Recording, Kind::Analysis}) {
         if (_Folder == KindFolder(K)) {
             return K;
         }

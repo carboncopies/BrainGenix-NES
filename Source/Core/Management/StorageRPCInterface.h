@@ -41,6 +41,8 @@ public:
     std::string GetNeuroglancerURL(std::string _JSONRequest);
     std::string SaveRecording(std::string _JSONRequest);
     std::string GetRecordingFile(std::string _JSONRequest);
+    std::string SaveAnalysis(std::string _JSONRequest);
+    std::string GetAnalysisFile(std::string _JSONRequest);
 
 private:
     BG::Common::Logger::LoggingSystem* Logger_;
